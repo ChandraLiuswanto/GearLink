@@ -6,6 +6,7 @@ public class RecentCheck {
     static int n;
     static void eq(Object a, Object b) { if (!a.equals(b)) throw new AssertionError(a + " != " + b); n++; }
     public static void main(String[] x) {
+        long t0 = System.nanoTime();
         Recent r = new Recent(new ArrayList<String>());
         r.subscription("A", false);
         eq(r.keys(), Arrays.asList());
@@ -21,6 +22,6 @@ public class RecentCheck {
         Recent d = new Recent(in);
         in.clear();
         eq(d.keys(), Arrays.asList("A", "B"));
-        System.out.println(n + " passed");
+        System.out.println(n + " passed in " + String.format(Locale.ROOT, "%.3fs", (System.nanoTime() - t0) / 1e9));
     }
 }

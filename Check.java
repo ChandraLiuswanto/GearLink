@@ -1,14 +1,16 @@
 package local.gearlink;
 
 import java.util.Arrays;
+import java.util.Locale;
 
 public class Check {
     public static void main(String[] args) {
+        long start = System.nanoTime();
         Runnable[] checks = { Check::parser, Check::freshness, Check::scalarInfo,
                 Check::identifiers, Check::researchInfo, Check::latestRecords,
                 Check::rollover, Check::connectionReset };
         for (Runnable check : checks) check.run();
-        System.out.println(checks.length + " passed");
+        System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
 
     private static byte[] rpmFrame(int high, int low) {

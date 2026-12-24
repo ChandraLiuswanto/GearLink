@@ -1,6 +1,6 @@
 # GearLink v0.3 — Dashboard and remembered devices
 
-**Status:** Approved (since 2026-12-24 21:09 WIB)
+**Status:** Done (since 2026-12-24 21:37 WIB)
 
 ## Intent and approach
 
@@ -37,3 +37,4 @@ Keep one-time snapshots for this connection with their receipt time, exempt from
 - 2026-12-24 21:00 WIB: Revised: Show full VIN and all received records locally
 - 2026-12-24 21:00 WIB: Waiting approval
 - 2026-12-24 21:09 WIB: Approved
+- 2026-12-24 21:37 WIB: Done

@@ -1,6 +1,59 @@
 package local.gearlink;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.Function;
 class Meter {
+    private static final String MISSING = "—";
+    private static final long FRESH_MS = 2000;
+
+    private enum BikeField {
+        HOURS(0xf1a1, "ECU powered hours", 4, b -> String.format(Locale.US, "%.2f h", dword(b, 0) / 3600.0)),
+        IGNITIONS(0xf1a2, "Ignition count", 2, b -> Integer.toString(word(b, 0))),
+        LAMP_F421(0xf421, "Raw warning-lamp counter", 2, b -> Integer.toString(word(b, 0))),
+        LAMP_F44D(0xf44d, "Raw warning-lamp counter", 2, b -> Integer.toString(word(b, 0))),
+        DISTANCE(0xff67, "Distance", 70, b -> kilometers(dword(b, 48))),
+        ODOMETER(0x0048, "Odometer", 4, b -> kilometers(dword(b, 0))),
+        VIN(0xf190, "VIN", 17, Meter::vin),
+        MODEL(0xf197, "Model code", 4, Meter::hex),
+        SOFTWARE(0xf194, "ECU software ID", 4, Meter::hex),
+        HISTOGRAM(0xff62, "Histogram", 70, b -> words(b, 0, 30)),
+        COUNTERS(0xff63, "Counters", 70, b -> words(b, 0, 4)),
+        START_TEMPS(0xff65, "Start-temperature bins", 70, b -> words(b, 32, 12));
+
+        final int id, length;
+        final String label;
+        final Function<byte[], String> decode;
+
+        BikeField(int id, String label, int length, Function<byte[], String> decode) {
+            this.id = id;
+            this.label = label;
+            this.length = length;
+            this.decode = decode;
+        }
+
+        String fields(byte[] data) {
+            boolean valid = this == ODOMETER ? data.length >= length : data.length == length;
+            return label + ": " + (valid ? decode.apply(data) : MISSING);
+        }
+    }
+
+    private static final Map<Integer, BikeField> bikeFields = new LinkedHashMap<>();
+    static {
+        for (BikeField field : BikeField.values()) bikeFields.put(field.id, field);
+    }
+
+    private static final class Snapshot {
+        final long time;
+        final String raw, fields;
+
+        Snapshot(long time, String raw, String fields) {
+            this.time = time;
+            this.raw = raw;
+            this.fields = fields;
+        }
+    }
+
+    private final Map<Integer, Snapshot> snapshots = new LinkedHashMap<>();
     byte[] buf=new byte[0];
     final ArrayDeque<String> rows=new ArrayDeque<>();
     final Map<String,String> live=new LinkedHashMap<>();
@@ -9,6 +62,20 @@ class Meter {
     int dropped,frames;
     static int u(byte[] a,int i){return a[i]&255;}
     static int word(byte[] a,int i){return 256*u(a,i)+u(a,i+1);}
+    private static long dword(byte[] a, int i) { return word(a, i) * 65536L + word(a, i + 2); }
+    private static String kilometers(long tenths) { return (tenths / 10) + "." + (tenths % 10) + " km"; }
+
+    private static String words(byte[] data, int offset, int count) {
+        int[] values = new int[count];
+        for (int i = 0; i < count; i++) values[i] = word(data, offset + i * 2);
+        return Arrays.toString(values);
+    }
+
+    private static String vin(byte[] data) {
+        for (byte b : data) if (b < 0x20 || b > 0x7e) return MISSING;
+        return new String(data, StandardCharsets.US_ASCII);
+    }
+
     static String hex(byte[] a){
         StringBuilder s=new StringBuilder("0x");String digits="0123456789ABCDEF";
         for(byte b:a)s.append(digits.charAt((b&255)>>4)).append(digits.charAt(b&15));return s.toString();
@@ -23,7 +90,7 @@ class Meter {
                 rpm<0?"—":String.valueOf(rpm),b[2],b[6]*18.75/256,b[8]*125./256,b[15]-30,b[14]-30,b[27]*100./255,b[16]*127./256,b[18]*127./256,b[3]*.5,b[4]-30,b[7]*5./256,b[11]*5./256,b[5]*.5,(b[22]-50)*100./256,(b[29]-100)*100./256,(b[30]-100)*100./256,b[26],b[20]-128,b[23],word(data,24));
         }else if(id==0x23e && b.length>=2)fields=String.format(Locale.US,"Fuel flow: %.2f L/h",word(data,0)*.036);
         else if(b.length>=4){
-            long n=word(data,0)*65536L+word(data,2);
+            long n=dword(data,0);
             if(id==72)fields="Odometer: "+n/10.0+" km";
             if(id==0xf701)fields="Last trip fuel: "+n/100.0+" mL";
             if(id==0xf702)fields="Last trip: "+n/10.0+" km";
@@ -31,9 +98,52 @@ class Meter {
         if(!fields.isEmpty())for(String field:fields.split(";")){
             String key=field.split(":")[0];live.put(key,field);seen.put(key,now);
         }
+        String raw = hex(data);
+        BikeField field = bikeFields.get(id);
+        // Bike Info is a separate projection; export retains its original fields.
+        String decoded = field == null ? (fields.isEmpty() ? MISSING : fields) : field.fields(data);
+        snapshots.put(id, new Snapshot(now, raw, decoded));
         if(rows.size()==10000){rows.removeFirst();dropped++;}
-        rows.add(now+",0x"+Integer.toHexString(id)+","+hex(data)+","+fields+"\n");return rpm;
+        rows.add(now+",0x"+Integer.toHexString(id)+","+raw+","+fields+"\n");return rpm;
     }
+
+    String fresh(String key, long now) {
+        Long time = seen.get(key);
+        String value = live.get(key);
+        if (time == null || now < time || now - time >= FRESH_MS || value == null || value.endsWith(": " + MISSING)) {
+            return MISSING;
+        }
+        return value;
+    }
+
+    String info() {
+        StringBuilder out = new StringBuilder("Experimental bike information\n");
+        for (BikeField field : bikeFields.values()) {
+            appendInfo(out, field.id, snapshots.get(field.id), field.label + ": " + MISSING);
+        }
+        for (Map.Entry<Integer, Snapshot> entry : snapshots.entrySet()) {
+            if (!bikeFields.containsKey(entry.getKey())) appendInfo(out, entry.getKey(), entry.getValue(), MISSING);
+        }
+        return out.toString();
+    }
+
+    private static void appendInfo(StringBuilder out, int id, Snapshot snapshot, String missing) {
+        out.append(String.format(Locale.US, "%04X", id)).append(" · ");
+        if (snapshot == null) {
+            out.append(missing).append('\n');
+        } else {
+            out.append(snapshot.fields).append("\nReceived (unix ms): ").append(snapshot.time)
+                    .append("\nRaw: ").append(snapshot.raw).append('\n');
+        }
+    }
+
+    void clearLive() {
+        snapshots.clear();
+        live.clear();
+        seen.clear();
+        buf = new byte[0];
+    }
+
     boolean start(int x){
         switch(x){case 0x55:case 0x56:case 0x59:case 0x5a:case 0x5b:case 0x60:case 0x61:case 0x62:case 0x6a:case 0x6b:case 0x6c:case 0x6e:case 0xa6:case 0xa9:case 0xaa:return true;default:return false;}
     }

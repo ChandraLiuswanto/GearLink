@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+started=$EPOCHREALTIME
 cd "$(dirname "$0")"
 export PATH="$HOME/Android/Sdk/build-tools/37.0.0:$PATH"
 j=$HOME/Android/Sdk/platforms/android-37.0/android.jar
@@ -64,4 +65,6 @@ sweep=$(xml res/animator/needle_sweep.xml)
 check 'needle animation rotates' contains "$sweep" ':propertyName\(0x[[:xdigit:]]+\)="rotation"'
 check 'needle animation plays once' contains "$sweep" ':repeatCount\(0x[[:xdigit:]]+\)=0$'
 check 'needle rests in the artwork position' contains "$sweep" ':valueTo\(0x[[:xdigit:]]+\)=0$'
-printf '%d passed\n' "$passed"
+finished=$EPOCHREALTIME
+elapsed_ms=$(( (10#${finished/./} - 10#${started/./}) / 1000 ))
+printf '%d passed in %d.%03ds\n' "$passed" "$((elapsed_ms / 1000))" "$((elapsed_ms % 1000))"

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/splash_vector">
+    <target android:name="needle" android:animation="@animator/needle_sweep" />
+</animated-vector>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The supplied G mark traced in a 384-unit viewport; inset for the splash mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="384" android:viewportHeight="384">
+    <group android:pivotX="192" android:pivotY="192"
+        android:scaleX="0.90" android:scaleY="0.90">
+        <path android:fillColor="#5DF9CF"
+            android:pathData="M186,75 L192,103 L198,75 C228,76 254,89 276,111
+                L259,135 L283,119 C289,127 294,136 298,146 L264,156
+                C250,127 223,109 192,109 C148,109 111,145 111,191
+                C111,236 148,272 194,272 C211,272 226,268 240,261
+                L250,230 L183,230 L199,194 L308,194 L276,288
+                C251,301 222,308 195,308 C129,308 76,257 76,192
+                C76,165 84,141 100,120 L126,135 L107,111
+                C127,91 155,77 186,75 Z" />
+        <group android:name="needle" android:pivotX="184" android:pivotY="177">
+            <path android:fillColor="#5DF9CF"
+                android:pathData="M180,170 L257,126 L192,183 Z
+                    M197,177 A13,13 0,1 1,171 177 A13,13 0,1 1,197 177 Z" />
+        </group>
+    </group>
+</vector>

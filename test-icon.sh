@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="$HOME/Android/Sdk/build-tools/37.0.0:$PATH"
+j=$HOME/Android/Sdk/platforms/android-37.0/android.jar
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
+# Link independently of Java and signing. Fall back to a manifest-only APK
+# when checking a baseline that does not yet ship resources.
+resources=()
+if [[ -d res ]]; then
+    aapt2 compile --dir res -o "$out/res.zip"
+    resources=("$out/res.zip")
+fi
+apk=$out/app.apk
+aapt2 link -I "$j" --manifest AndroidManifest.xml "${resources[@]}" -o "$apk"
+
+badging=$(aapt dump badging "$apk")
+permissions=$(aapt dump permissions "$apk")
+manifest=$(aapt2 dump xmltree --file AndroidManifest.xml "$apk")
+table=$(aapt2 dump resources "$apk")
+passed=0
+check() {
+    local label=$1
+    shift
+    if ! "$@"; then
+        printf 'FAIL: %s\n' "$label" >&2
+        exit 1
+    fi
+    ((passed += 1))
+}
+contains() { grep -Eq -- "$2" <<< "$1"; }
+xml() { aapt2 dump xmltree --file "$1" "$apk"; }
+
+check 'version is 3 / 0.3' contains "$badging" "^package: name='local.gearlink' versionCode='3' versionName='0\.3' "
+check 'API 31 minimum' contains "$badging" "^sdkVersion:'31'$"
+check 'only BLUETOOTH_CONNECT is declared' test "$permissions" = $'package: local.gearlink\nuses-permission: name=\'android.permission.BLUETOOTH_CONNECT\''
+check 'backup disabled' contains "$manifest" ':allowBackup\(0x[[:xdigit:]]+\)=false$'
+check 'launcher uses the adaptive icon' contains "$badging" "^application: .* icon='res/mipmap-anydpi-v26/gearlink\.xml'$"
+icon=$(xml res/mipmap-anydpi-v26/gearlink.xml)
+check 'adaptive launcher icon is packaged' contains "$icon" 'E: adaptive-icon'
+resource_id() { awk -v name="$1" '$1 == "resource" && $3 == name { print $2 }' <<< "$table"; }
+layer_points_to() {
+    local id
+    id=$(resource_id "$2")
+    [[ -n $id ]] && grep -A1 "E: $1" <<< "$icon" | grep -F "=@$id" >/dev/null
+}
+check 'adaptive icon background is black' layer_points_to background color/launch_black
+check 'adaptive icon foreground uses supplied artwork' layer_points_to foreground drawable/gearlink_foreground
+check 'foreground artwork is packaged' contains "$table" 'res/drawable-nodpi-v4/gearlink_foreground\.png type=PNG'
+check 'manifest uses the launch theme' contains "$manifest" ":theme\\(0x[[:xdigit:]]+\\)=@$(resource_id style/GearLinkTheme)$"
+# aapt2 reports framework attribute IDs rather than names in app styles.
+check 'splash uses the black background' contains "$table" '0x0101062c=@color/launch_black$'
+check 'launch background is black' contains "$(grep -A1 'resource .* color/launch_black$' <<< "$table")" '#ff000000$'
+check 'splash icon is configured' contains "$table" '0x0101062d=@drawable/splash_mark$'
+check 'no splash branding text or image' test "$(grep -c '0x0101062f=' <<< "$table" || true)" -eq 0
+splash=$(xml res/drawable/splash_mark.xml)
+check 'splash uses animated vector' contains "$splash" 'E: animated-vector'
+check 'splash targets the needle' contains "$splash" ':name\(0x[[:xdigit:]]+\)="needle"'
+vector=$(xml res/drawable/splash_vector.xml)
+check 'needle exists in the splash vector' contains "$vector" ':name\(0x[[:xdigit:]]+\)="needle"'
+sweep=$(xml res/animator/needle_sweep.xml)
+check 'needle animation rotates' contains "$sweep" ':propertyName\(0x[[:xdigit:]]+\)="rotation"'
+check 'needle animation plays once' contains "$sweep" ':repeatCount\(0x[[:xdigit:]]+\)=0$'
+check 'needle rests in the artwork position' contains "$sweep" ':valueTo\(0x[[:xdigit:]]+\)=0$'
+printf '%d passed\n' "$passed"

@@ -316,7 +316,7 @@ final class Session {
             if (store.failed()) storageFailed();
             else analysis.tick(now - origin);
         }
-        if (store != null && tripGps && gpsBlocked == null && gpsOff == null && gpsAvailable
+        if (store != null && tripGps && !approximate && gpsBlocked == null && gpsOff == null && gpsAvailable
                 && lastFix >= 0 && now - lastFix >= FIX_FRESH_MS) {
             gpsAvailable = false;
             analysis.gpsAvailable(Math.max(0, now - origin), false);

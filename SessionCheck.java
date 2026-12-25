@@ -198,6 +198,7 @@ public class SessionCheck {
         tripContinuity();
         tripInBackgroundWait();
         backgroundBackOff();
+        approximateNoStale();
         dropLimit();
         manualControl();
         bluetoothOff();
@@ -855,6 +856,19 @@ public class SessionCheck {
         }
         long bg = r.transport.calls.stream().filter(c -> c.background).count();
         ok(bg >= 3 && bg <= 4, "failing background link reissued every 10 s, not every tick: " + bg);
+    }
+
+    static void approximateNoStale() throws Exception {
+        Rig r = new Rig();
+        r.subscribe(BIKE);
+        r.s.startTrip(BIKE, true);
+        r.s.gpsAccess(false); // approximate fixes arrive minutes apart by design
+        ok(r.s.fix(r.host.trip, r.elapsed[0], r.wall[0], 1.3, 103.8, 900, null), "fix");
+        r.advance(5000);
+        r.s.tick();
+        File dir = r.s.trip().dir();
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        ok(!lines(dir, "events").toString().contains("gps_unavailable"), "no staleness event when approximate");
     }
 
     static void tripInBackgroundWait() throws Exception {

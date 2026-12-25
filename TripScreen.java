@@ -1,9 +1,13 @@
 package local.gearlink;
 
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.*;
@@ -11,16 +15,30 @@ import java.io.File;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Review of one saved trip. Reads stream on RecorderService.FILES into bounded time buckets. */
+/** Review of one saved trip. Reads stream on the host's file executor into bounded time buckets. */
 final class TripScreen {
+    interface Host {
+        Components ui();
+        Executor files();
+        void closeTrip();
+        void confirmTripExport(File dir, boolean zip);
+        void confirmDelete(File dir);
+        boolean exporting();
+        String notice();
+        void rerender();
+        boolean showing(TripScreen screen);
+    }
+
     static final int BUCKETS = 240, PAGE = 20, RECENT = 12;
     private static final long FRESH_MS = 2000;
 
     final File dir;
-    private final Main ui;
+    private final Host host;
+    private final Components ui;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Data data;
     private String error;
@@ -30,13 +48,14 @@ final class TripScreen {
     private List<String[]> events;
     private String[] exact;
     private final List<Chart> charts = new ArrayList<>();
-    private TextView cursorView;
+    private TextView cursorView, cursorTime;
     private SeekBar seek;
 
-    TripScreen(Main ui, File dir) {
-        this.ui = ui;
+    TripScreen(Host host, File dir) {
+        this.host = host;
+        this.ui = host.ui();
         this.dir = dir;
-        RecorderService.FILES.execute(() -> {
+        host.files().execute(() -> {
             Data loaded = null;
             String failure = null;
             try { loaded = load(dir); } catch (IOException | RuntimeException e) { failure = "Could not read this trip."; }
@@ -55,47 +74,62 @@ final class TripScreen {
         });
     }
 
-    private void rerender() { if (ui.reviewShowing(this)) ui.render(-1); }
+    private void rerender() { if (host.showing(this)) host.rerender(); }
 
     // ---- views ----
 
     void render(LinearLayout page) {
         charts.clear();
         cursorView = null;
+        cursorTime = null;
         seek = null;
-        ui.button(page, "‹ Saved trips", false, ui::closeTrip);
-        ui.label(page, "Trip review · " + new SimpleDateFormat("d MMM yyyy HH:mm", Locale.getDefault()).format(new Date(startOf(dir))), 20, Main.WHITE);
-        String notice = ui.notice();
-        if (notice != null) ui.label(page, notice, 14, Main.GOLD);
+        TextView back = ui.text(null, "‹ Trips", 16, Palette.MINT);
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        back.setPadding(0, 0, ui.dp(16), 0);
+        ui.tap(back, "Back to trips", host::closeTrip);
+        page.addView(back, new LinearLayout.LayoutParams(-2, -2));
+        ui.heading(page, new SimpleDateFormat("d MMM yyyy HH:mm", Locale.getDefault()).format(new Date(startOf(dir))));
+        String notice = host.notice();
+        if (notice != null) ui.text(page, notice, 14, Palette.GOLD);
         if (data == null) {
-            ui.label(page, error != null ? error : "Reading saved trip…", 15, Main.MUTED);
-            if (error != null) ui.button(page, "Delete trip", false, () -> ui.confirmDelete(dir));
+            ui.text(page, error != null ? error : "Reading saved trip…", 15, Palette.MUTED);
+            if (error != null) ui.button(page, "Delete trip", Components.Kind.DESTRUCTIVE, () -> host.confirmDelete(dir));
             return;
         }
         Data d = data;
-        LinearLayout summary = ui.panel(page);
-        TextView time = ui.label(summary, Main.clock(d.duration), 34, Main.WHITE);
-        time.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
-        ui.label(summary, Double.isNaN(d.distance) ? "ECU distance: unavailable (needs two valid odometer readings that never decrease)"
-                : String.format(Locale.US, "ECU distance: %.1f km", d.distance), 15, Main.WHITE);
-        ui.label(summary, Double.isNaN(d.average) ? "Average speed including stops: —"
-                : String.format(Locale.US, "Average speed including stops: %.1f km/h", d.average), 15, Main.WHITE);
-        if (d.dropout) ui.label(summary, "The odometer reported zero at least once. Those readings were ignored.", 13, Main.GOLD);
-        ui.label(summary, String.format(Locale.US, "%,d ECU rows · %,d phone fixes · %s", d.rows, d.fixes, d.gps ? "Phone GPS on" : "Bike only"), 13, Main.MUTED);
-        ui.label(summary, (d.complete ? "Complete" : "Incomplete") + " · " + d.reason, 13, d.complete ? Main.MUTED : Main.GOLD);
 
-        LinearLayout graphs = ui.panel(page);
-        ui.label(graphs, "ECU speed in mint · phone GPS in gold · breaks mark gaps of 2 s or more", 13, Main.MUTED);
+        LinearLayout tiles = ui.row();
+        tiles.setGravity(Gravity.TOP);
+        page.addView(tiles, new LinearLayout.LayoutParams(-1, -2));
+        tile(tiles, "Time", UiState.clock(d.duration), null, true);
+        tile(tiles, "ECU dist.", TripText.distance(d.distance), null, true);
+        tile(tiles, "Avg", TripText.average(d.average), "km/h incl. stops", false);
+        if (Double.isNaN(d.distance)) {
+            ui.text(page, "ECU distance unavailable: it needs two valid odometer readings that never decrease.", 13, Palette.MUTED);
+        }
+        if (d.dropout) ui.text(page, "The odometer reported zero at least once. Those readings were ignored.", 13, Palette.GOLD);
+        ui.number(page, String.format(Locale.US, "%,d ECU rows · %,d phone fixes · %s", d.rows, d.fixes, d.gps ? "Phone GPS on" : "Bike only"),
+                13, Palette.MUTED).setTypeface(android.graphics.Typeface.DEFAULT);
+        String state = TripText.state(false, d.complete, d.reason);
+        String stateLine = d.reason == null || d.reason.isEmpty() || d.reason.equalsIgnoreCase(state) ? state : state + " · " + d.reason;
+        ui.text(page, stateLine, 13, d.complete && !"Interrupted".equals(state) ? Palette.MUTED : Palette.GOLD);
+
+        LinearLayout graphs = ui.card(page, true);
+        ui.caption(graphs, "Cursor");
+        cursorTime = ui.number(graphs, UiState.clock(cursor), 28, Palette.TEXT);
         chart(graphs, "RPM", "rpm", d.rpm, null, 0, Math.max(1000, max(d.rpm, null)));
-        chart(graphs, "Speed", "km/h", d.speed, d.gpsSpeed, 0, Math.max(10, max(d.speed, d.gpsSpeed)));
+        chart(graphs, "Speed", "km/h", d.speed, d.gps ? d.gpsSpeed : null, 0, Math.max(10, max(d.speed, d.gps ? d.gpsSpeed : null)));
         chart(graphs, calibrated ? "Throttle · Ultima estimate (experimental)" : "Throttle · original scale", "%",
                 calibrated ? d.calibrated : d.throttle, null, 0, 100);
         double lo = min(d.battery), hi = max(d.battery, null);
         if (Double.isNaN(lo)) { lo = 10; hi = 15; }
         chart(graphs, "Battery", "V", d.battery, null, Math.floor(lo) - .5, Math.ceil(hi) + .5);
-        seek = new SeekBar(ui);
+        seek = new SeekBar(ui.activity());
         seek.setMax(1000);
         seek.setContentDescription("Time cursor");
+        seek.setProgressTintList(ColorStateList.valueOf(Palette.MINT));
+        seek.setThumbTintList(ColorStateList.valueOf(Palette.MINT));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(Palette.LINE));
         seek.setProgress((int) (1000 * cursor / Math.max(1, d.duration)));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) moveCursor(p * d.duration / 1000); }
@@ -103,78 +137,143 @@ final class TripScreen {
             public void onStopTrackingTouch(SeekBar s) { }
         });
         graphs.addView(seek, new LinearLayout.LayoutParams(-1, ui.dp(48)));
-        cursorView = ui.label(graphs, "", 15, Main.WHITE);
+        cursorView = ui.text(graphs, "", 14, Palette.TEXT);
+        cursorView.setFontFeatureSettings("tnum");
         cursorView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         showCursor();
-        Switch estimate = new Switch(ui);
-        estimate.setText("Ultima throttle estimate (experimental)");
-        estimate.setTextColor(Main.WHITE);
-        estimate.setMinHeight(ui.dp(48));
-        estimate.setChecked(calibrated);
-        estimate.setOnCheckedChangeListener((v, on) -> { calibrated = on; ui.render(-1); });
-        graphs.addView(estimate);
-        ui.label(graphs, "Estimate = 100 × raw byte ÷ 177, limited to 0–100 %. Raw 177 was seen at full grip; values in between are unverified. "
-                + "Exports keep the raw bytes and the original 125 × byte ÷ 256 scale.", 12, Main.MUTED);
+        if (d.gps) ui.text(graphs, "ECU speed is the solid mint line and phone GPS speed the dashed gold line.", 13, Palette.MUTED);
+        ui.text(graphs, "Breaks in a line mark gaps of 2 s or more.", 13, Palette.MUTED);
+        LinearLayout segments = ui.row();
+        segments.setPadding(0, ui.dp(8), 0, 0);
+        graphs.addView(segments, new LinearLayout.LayoutParams(-1, -2));
+        segment(segments, "Original scale", !calibrated, false);
+        segment(segments, "Ultima estimate (experimental)", calibrated, true);
+        ui.text(graphs, "Estimate = 100 × raw byte ÷ 177, limited to 0–100 %. Raw 177 was seen at full grip; values in between are unverified. "
+                + "Exports keep the raw bytes and the original 125 × byte ÷ 256 scale.", 12, Palette.MUTED);
 
-        ui.label(page, "Events", 18, Main.WHITE);
-        ui.label(page, "Observed readings only. GearLink does not infer a stall, automatic stop, fault or cause.", 13, Main.MUTED);
-        if (events == null) ui.label(page, "Loading…", 14, Main.MUTED);
-        else if (events.isEmpty()) ui.label(page, "No events.", 14, Main.MUTED);
-        else for (String[] e : events) {
-            long ms = parse(e[0]);
-            Button row = ui.button(page, eventText(e), false, () -> moveCursor(ms));
-            row.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        section(page, "Events");
+        ui.text(page, "Observed readings only. GearLink doesn’t diagnose stalls, stop/start or faults.", 13, Palette.MUTED);
+        if (events == null) ui.text(page, "Loading…", 14, Palette.MUTED);
+        else if (events.isEmpty()) ui.text(page, "No events.", 14, Palette.MUTED);
+        else {
+            LinearLayout list = ui.list(page);
+            for (String[] e : events) eventRow(list, e);
         }
         int pages = (int) ((d.events + PAGE - 1) / PAGE);
         if (pages > 1) {
-            LinearLayout pager = new LinearLayout(ui);
-            page.addView(pager);
-            Button earlier = ui.control("‹ Earlier", false, () -> loadEvents(eventPage - 1));
-            Button later = ui.control("Later ›", false, () -> loadEvents(eventPage + 1));
-            earlier.setEnabled(eventPage > 0);
-            later.setEnabled(eventPage < pages - 1);
+            LinearLayout pager = ui.row();
+            page.addView(pager, new LinearLayout.LayoutParams(-1, -2));
+            Button earlier = ui.button(null, "‹ Earlier", Components.Kind.NEUTRAL, () -> loadEvents(eventPage - 1));
+            Button later = ui.button(null, "Later ›", Components.Kind.NEUTRAL, () -> loadEvents(eventPage + 1));
+            enable(earlier, eventPage > 0);
+            enable(later, eventPage < pages - 1);
             pager.addView(earlier, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView where = new TextView(ui);
-            where.setText(String.format(Locale.US, "  %d / %d  ", eventPage + 1, pages));
-            where.setTextColor(Main.MUTED);
-            pager.addView(where);
+            TextView where = ui.number(null, String.format(Locale.US, "%d / %d", eventPage + 1, pages), 14, Palette.MUTED);
+            where.setGravity(Gravity.CENTER);
+            where.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+            pager.addView(where, new LinearLayout.LayoutParams(-2, -2));
             pager.addView(later, new LinearLayout.LayoutParams(0, -2, 1));
         }
 
-        ui.label(page, "Bike Info · experimental, may show VIN", 18, Main.WHITE);
-        ui.button(page, showStartup ? "Hide startup Bike Info" : "Startup Bike Info ›", false, () -> { showStartup = !showStartup; ui.render(-1); });
-        if (showStartup) selectable(ui.panel(page), d.startup == null ? "No startup records were saved." : d.startup);
-        ui.button(page, showLatest ? "Hide latest Bike Info and raw records" : "Latest Bike Info and raw records ›", false, () -> { showLatest = !showLatest; ui.render(-1); });
-        if (showLatest) {
-            selectable(ui.panel(page), d.latest == null ? "No latest snapshot (the trip was interrupted)." : d.latest);
+        section(page, "Bike Info");
+        ui.text(page, "May show the VIN and other identifiers.", 13, Palette.MUTED);
+        LinearLayout startup = ui.collapsible(page, "Bike Info at start", showStartup, () -> { showStartup = !showStartup; host.rerender(); });
+        if (startup != null) selectable(ui.card(startup, false), d.startup == null ? "No startup records were saved." : d.startup);
+        LinearLayout latest = ui.collapsible(page, "Latest Bike Info and raw records", showLatest, () -> { showLatest = !showLatest; host.rerender(); });
+        if (latest != null) {
+            selectable(ui.card(latest, false), d.latest == null ? "No latest snapshot (the trip was interrupted)." : d.latest);
             StringBuilder raw = new StringBuilder("Latest raw records\n");
             for (String line : d.recent) raw.append(line);
-            selectable(ui.panel(page), raw.toString().trim());
+            selectable(ui.card(latest, false), raw.toString().trim());
         }
 
-        ui.label(page, "Export", 18, Main.WHITE);
-        ui.label(page, "CSV can contain the VIN. The ZIP is not encrypted and can also reveal your route.", 13, Main.MUTED);
-        LinearLayout actions = new LinearLayout(ui);
-        page.addView(actions);
-        Button csv = ui.control("Export CSV", false, () -> ui.confirmTripExport(dir, false));
-        Button zip = ui.control("Trip ZIP", false, () -> ui.confirmTripExport(dir, true));
-        csv.setEnabled(!ui.exporting());
-        zip.setEnabled(!ui.exporting());
+        section(page, "Export");
+        ui.text(page, "CSV can contain the VIN. The ZIP is not encrypted and can also reveal your route.", 13, Palette.MUTED);
+        LinearLayout actions = ui.row();
+        page.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        Button csv = ui.button(null, "ECU CSV", Components.Kind.NEUTRAL, () -> host.confirmTripExport(dir, false));
+        Button zip = ui.button(null, "Trip ZIP", Components.Kind.NEUTRAL, () -> host.confirmTripExport(dir, true));
+        boolean exporting = host.exporting();
+        enable(csv, !exporting);
+        enable(zip, !exporting);
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1);
-        half.setMargins(0, 0, ui.dp(6), 0);
+        half.setMargins(0, 0, ui.dp(Components.GAP_DP), 0);
         actions.addView(csv, half);
         actions.addView(zip, new LinearLayout.LayoutParams(0, -2, 1));
-        Button delete = ui.button(page, "Delete trip", false, () -> ui.confirmDelete(dir));
-        delete.setEnabled(!ui.exporting());
+        Button delete = ui.button(page, "Delete trip", Components.Kind.DESTRUCTIVE, () -> host.confirmDelete(dir));
+        enable(delete, !exporting);
+    }
+
+    private void tile(LinearLayout tiles, String label, String value, String unit, boolean gap) {
+        LinearLayout t = ui.card(null, false);
+        ui.caption(t, label);
+        TextView v = ui.number(t, value, 22, Palette.TEXT);
+        v.setMaxLines(1);
+        if (unit != null) ui.text(t, unit, 12, Palette.MUTED);
+        t.setContentDescription(label + " " + value + (unit == null ? "" : " " + unit));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        if (gap) lp.rightMargin = ui.dp(Components.GAP_DP);
+        lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
+        tiles.addView(t, lp);
+    }
+
+    private void segment(LinearLayout row, String label, boolean selected, boolean estimate) {
+        Button b = ui.button(null, label, selected ? Components.Kind.OUTLINE : Components.Kind.NEUTRAL, () -> {
+            if (calibrated == estimate) return;
+            calibrated = estimate;
+            host.rerender();
+        });
+        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setSelected(selected);
+        b.setContentDescription("Throttle: " + label + (selected ? ", selected" : ""));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        if (!estimate) lp.rightMargin = ui.dp(Components.GAP_DP);
+        row.addView(b, lp);
+    }
+
+    private void section(LinearLayout page, String title) {
+        TextView t = ui.text(page, title, 18, Palette.TEXT);
+        t.setAccessibilityHeading(true);
+        t.setPadding(0, ui.dp(12), 0, ui.dp(4));
+    }
+
+    private void eventRow(LinearLayout list, String[] e) {
+        long ms = parse(e[0]);
+        String full = TripText.event(e);
+        String time = UiState.clock(ms);
+        String rest = full.startsWith(time + " · ") ? full.substring(time.length() + 3) : full;
+        LinearLayout r = ui.row();
+        r.setMinimumHeight(ui.dp(Components.ROW_DP));
+        r.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        TextView t = ui.number(null, time, 15, Palette.MINT);
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+        tlp.rightMargin = ui.dp(14);
+        r.addView(t, tlp);
+        TextView name = ui.text(null, rest, 15, Palette.TEXT);
+        name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        r.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        ui.tap(r, full + ". Moves the time cursor.", () -> moveCursor(ms));
+        list.addView(r, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static void enable(Button b, boolean on) {
+        b.setEnabled(on);
+        b.setAlpha(on ? 1f : .5f);
+    }
+
+    private static void set(TextView view, String text) {
+        if (view != null && !text.contentEquals(view.getText())) view.setText(text);
     }
 
     private void selectable(LinearLayout box, String text) {
-        TextView view = ui.label(box, text, 13, Main.WHITE);
+        TextView view = ui.text(box, text, 13, Palette.TEXT);
         view.setTextIsSelectable(true);
     }
 
     private void chart(LinearLayout box, String title, String unit, Series main, Series extra, double lo, double hi) {
-        ui.label(box, title + " · " + unit, 13, Main.MUTED);
+        TextView label = ui.text(box, title + " · " + unit, 13, Palette.MUTED);
+        label.setPadding(0, ui.dp(8), 0, ui.dp(2));
         Chart chart = new Chart(main, extra, lo, hi);
         chart.setContentDescription(String.format(Locale.US, "%s chart in %s. Lowest %s, highest %s. Use the time cursor for exact values.",
                 title, unit, value(min(main), 1), value(max(main, null), 1)));
@@ -204,7 +303,7 @@ final class TripScreen {
         final int gen = ++cursorGen;
         final long t = cursor;
         final boolean gps = data != null && data.gps;
-        RecorderService.FILES.execute(() -> {
+        host.files().execute(() -> {
             String[] values;
             try { values = at(dir, t, gps); } catch (IOException | RuntimeException e) { values = new String[]{"Could not read values at the cursor."}; }
             String[] v = values;
@@ -218,7 +317,8 @@ final class TripScreen {
 
     private void showCursor() {
         if (cursorView == null || data == null) return;
-        StringBuilder text = new StringBuilder("Cursor ").append(Main.clock(cursor));
+        set(cursorTime, UiState.clock(cursor));
+        StringBuilder text = new StringBuilder("Cursor ").append(UiState.clock(cursor));
         if (exact == null) text.append("\nReading values…");
         else {
             for (int i = 0; i < exact.length; i++) {
@@ -226,13 +326,13 @@ final class TripScreen {
                 text.append('\n').append(exact[i]);
             }
         }
-        ui.set(cursorView, text.toString());
+        set(cursorView, text.toString());
     }
 
     private void loadEvents(int page) {
         if (page < 0) return;
         final int gen = ++eventGen;
-        RecorderService.FILES.execute(() -> {
+        host.files().execute(() -> {
             List<String[]> found = new ArrayList<>();
             try { found = events(dir, page * (long) PAGE, PAGE); } catch (IOException | RuntimeException ignored) { }
             List<String[]> f = found;
@@ -243,27 +343,6 @@ final class TripScreen {
                 rerender();
             });
         });
-    }
-
-    static String eventText(String[] e) {
-        long ms = parse(e[0]);
-        String name;
-        switch (e[1]) {
-            case "start": name = "Trip started"; break;
-            case "end": name = "Trip ended"; break;
-            case "signal_gap": name = "Signal gap · no ECU records for 2 s or more"; break;
-            case "gps_available": name = "Phone GPS available"; break;
-            case "gps_unavailable": name = "Phone GPS unavailable"; break;
-            case "rpm_zero": name = "RPM reached zero"; break;
-            case "rpm_positive": name = "RPM rose above zero"; break;
-            default: name = e[1];
-        }
-        StringBuilder s = new StringBuilder(Main.clock(ms)).append(" · ").append(name);
-        if (e.length > 2 && !e[2].isEmpty()) s.append(" · ").append(e[2]).append(" km/h");
-        if (e.length > 3 && !e[3].isEmpty()) {
-            try { s.append(String.format(Locale.US, " · %.2f V", Double.parseDouble(e[3]))); } catch (NumberFormatException ignored) { }
-        }
-        return s.toString();
     }
 
     // ---- reading (FILES thread, bounded memory) ----
@@ -515,9 +594,7 @@ final class TripScreen {
         }
 
         String detail() {
-            if (active) return "Recording";
-            return String.format(Locale.US, "%s · %,d rows · %s · %s", Main.clock(duration), rows, gps ? "GPS" : "Bike only",
-                    "interrupted".equals(reason) ? "Interrupted" : complete ? "Complete" : "Incomplete");
+            return TripText.detail(duration, rows, gps, active, complete, reason);
         }
     }
 
@@ -525,11 +602,15 @@ final class TripScreen {
 
     private final class Chart extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final DashPathEffect dash;
         private final Series main, extra;
         private final double lo, hi;
 
         Chart(Series main, Series extra, double lo, double hi) {
-            super(ui);
+            super(ui.activity());
+            dash = new DashPathEffect(new float[] { ui.dp(6), ui.dp(4) }, 0);
+            paint.setStrokeCap(Paint.Cap.ROUND);
             this.main = main;
             this.extra = extra;
             this.lo = lo;
@@ -539,11 +620,11 @@ final class TripScreen {
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             paint.setStrokeWidth(ui.dp(2));
-            draw(canvas, main, Main.MINT);
-            if (extra != null) draw(canvas, extra, Main.GOLD);
+            draw(canvas, main, Palette.MINT);
+            if (extra != null) dashed(canvas, extra, Palette.GOLD);
             if (data != null) {
                 float x = getWidth() * (float) cursor / Math.max(1, data.duration);
-                paint.setColor(Main.WHITE);
+                paint.setColor(Palette.TEXT);
                 paint.setStrokeWidth(ui.dp(1));
                 canvas.drawLine(x, 0, x, getHeight(), paint);
             }
@@ -562,6 +643,28 @@ final class TripScreen {
                     canvas.drawLine(px, y(s.last[b - 1], h), x, y(s.last[b], h), paint);
                 }
             }
+        }
+
+        /** Overlay series as a dashed line through bucket values; gaps and empty buckets stay unbridged. */
+        private void dashed(Canvas canvas, Series s, int color) {
+            paint.setColor(color);
+            float w = getWidth(), h = getHeight();
+            path.reset();
+            boolean open = false;
+            for (int b = 0; b < BUCKETS; b++) {
+                if (Double.isNaN(s.last[b])) { open = false; continue; }
+                float x = (b + .5f) * w / BUCKETS, y = y(s.last[b], h);
+                if (!open || s.broken[b]) {
+                    path.moveTo(x, y);
+                    path.lineTo(x + .01f, y);
+                } else path.lineTo(x, y);
+                open = true;
+            }
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setPathEffect(dash);
+            canvas.drawPath(path, paint);
+            paint.setPathEffect(null);
+            paint.setStyle(Paint.Style.FILL);
         }
 
         private float y(double v, float h) {

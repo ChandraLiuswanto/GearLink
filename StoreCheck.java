@@ -69,6 +69,8 @@ public class StoreCheck {
         long start = System.nanoTime();
         journal();
         exports();
+        timed();
+        replay();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -272,5 +274,140 @@ public class StoreCheck {
         eq(TripStore.list(root), Arrays.asList(late.dir(), t.dir()));
         eq(lines(t.dir(), "ecu").size(), 2);
         eq(TripStore.list(new File(root, "missing")).size(), 0);
+    }
+
+    static final String FIELDS1 = "RPM: %d;Speed: %d km/h;Battery: %.2f V;Throttle: %.1f %%;Intake air: 31 °C;Temp channel: 88 °C;"
+            + "Load: 21.6 %%;Intake pressure: 48.1 kPa;Ambient pressure: 100.3 kPa;Injection: 2.5 ms;Ignition: 12 °;TPS: 0.62 V;"
+            + "O₂: 0.45 V;Idle control: 30.5;O₂ correction: 0.0 %%;Short trim: 1.2 %%;Long trim: -0.8 %%;Fuel status: 2;Mode: 0;FI count: 0;FI code: 0000";
+
+    /** Deterministic synthetic ECU row i (regenerated for verification instead of held in memory). */
+    static String synth(long startUtc, int i) {
+        long ms = i * 1000L / 70;
+        int kind = i % 70;
+        long unix = startUtc + ms;
+        if (kind == 7) return row(unix, 0x48, String.format(Locale.ROOT, "%08x", 123456 + i / 700), "Odometer: " + (123456 + i / 700) / 10.0 + " km");
+        if (kind == 21) return row(unix, 0x23e, "0102", "Fuel flow: 9.29 L/h");
+        if (kind == 43) return row(unix, 0x7f3, "deadbeef", "");
+        int rpm = (i / 350) % 10 == 0 ? 0 : 1500 + i % 4000;
+        StringBuilder raw = new StringBuilder(66);
+        for (int b = 0; b < 33; b++) raw.append(String.format(Locale.ROOT, "%02x", (i + b * 7) & 0xff));
+        return row(unix, 1, raw.toString(), String.format(Locale.US, FIELDS1, rpm, rpm / 100, 13.4 + (i % 10) / 100.0, (i % 256) * 125. / 256));
+    }
+
+    static final class Digest extends OutputStream {
+        final java.security.MessageDigest md;
+        long bytes;
+        Digest() throws Exception { md = java.security.MessageDigest.getInstance("SHA-256"); }
+        @Override public void write(int b) { md.update((byte) b); bytes++; }
+        @Override public void write(byte[] b, int o, int l) { md.update(b, o, l); bytes += l; }
+        String hex() { StringBuilder s = new StringBuilder(); for (byte b : md.digest()) s.append(String.format(Locale.ROOT, "%02x", b)); return s.toString(); }
+    }
+
+    static void timed() throws Exception {
+        File root = tmp();
+        TripStore t = TripStore.open(root, 50000, false, H, "");
+        long t0 = System.nanoTime();
+        int i = 0;
+        long seenWhileBusy = 0;
+        // Continuous production for 1.6 s: commits must happen without finish and without the queue going idle.
+        while (System.nanoTime() - t0 < 1_600_000_000L) {
+            while (t.pending() > TripStore.CAPACITY / 2) Thread.sleep(1);
+            ok(t.offer("ecu", i, synth(50000, i)), "timed offer");
+            n--;
+            i++;
+            if (seenWhileBusy == 0 && System.nanoTime() - t0 > 1_200_000_000L) seenWhileBusy = t.saved();
+        }
+        ok(seenWhileBusy > 0, "checkpoint under load before finish: " + seenWhileBusy);
+        final long[] c = {0};
+        TripStore.read(t.dir(), "ecu", (ms, line) -> c[0]++);
+        ok(c[0] >= seenWhileBusy && c[0] <= i, "committed prefix readable while recording " + c[0]);
+        ok(!t.failed(), "no overload from paced producer");
+        t.crash();
+        TripStore.recover(root);
+        final long[] r = {0};
+        TripStore.read(t.dir(), "ecu", (ms, line) -> { if (!line.equals(synth(50000, (int) r[0]))) throw new AssertionError("prefix row " + r[0]); r[0]++; });
+        ok(r[0] >= c[0], "recovered prefix " + r[0]);
+        ok(TripStore.metadata(t.dir()).contains("\"rows\":" + r[0] + ","), "recovered rows match");
+    }
+
+    static void replay() throws Exception {
+        final int total = 252000;
+        final long utc = 1767000000000L;
+        File root = tmp();
+        String info = "Experimental bike information\nVIN: SYNTHETIC0000VIN1 (synthetic)\n";
+        TripStore t = TripStore.open(root, utc, true, H, "");
+        Digest want = new Digest();
+        want.write(H.getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < total; i++) {
+            long ms = i * 1000L / 70; // simulated clock, never wall time
+            while (t.pending() > TripStore.CAPACITY / 2) Thread.sleep(1);
+            String line = synth(utc, i);
+            if (!t.offer("ecu", ms, line)) throw new AssertionError("offer " + i);
+            want.write(line.getBytes(StandardCharsets.UTF_8));
+            if (i == 69) ok(t.startup(info), "startup snapshot during replay");
+            if (i % 70 == 0) t.offer("gps", ms, (utc + ms) + "," + ms + ",1.3" + (i % 7) + ",103.8,4.0,\n");
+        }
+        ok(!t.failed(), "replay without overload");
+        long duration = (total - 1) * 1000L / 70;
+        t.finish(duration, "Stopped by user", true, info + "latest\n");
+        eq(t.saved(), total);
+        String wantHex = want.hex();
+
+        final int[] k = {0};
+        TripStore.read(t.dir(), "ecu", (ms, line) -> {
+            int i = k[0]++;
+            if (ms != i * 1000L / 70 || !line.equals(synth(utc, i))) throw new AssertionError("row " + i);
+        });
+        eq(k[0], total);
+
+        Digest csv = new Digest();
+        TripStore.export(t.dir(), false, csv);
+        eq(csv.hex(), wantHex);
+
+        File zf = new File(root, "export.zip");
+        try (OutputStream o = new BufferedOutputStream(new FileOutputStream(zf))) { TripStore.export(t.dir(), true, o); }
+        List<String> names = new ArrayList<String>();
+        try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(new BufferedInputStream(new FileInputStream(zf)))) {
+            java.util.zip.ZipEntry e;
+            byte[] buf = new byte[65536];
+            while ((e = in.getNextEntry()) != null) {
+                names.add(e.getName());
+                if (e.getName().equals("ecu.csv")) {
+                    Digest d = new Digest();
+                    int m;
+                    while ((m = in.read(buf)) > 0) d.write(buf, 0, m);
+                    eq(d.hex(), wantHex);
+                } else if (e.getName().equals("timing.csv")) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                    eq(br.readLine(), "row,elapsed_ms");
+                    int row = 0;
+                    String l;
+                    while ((l = br.readLine()) != null) {
+                        row++;
+                        if (!l.equals(row + "," + (row - 1) * 1000L / 70)) throw new AssertionError("timing " + l);
+                    }
+                    eq(row, total);
+                } else {
+                    ByteArrayOutputStream b = new ByteArrayOutputStream();
+                    int m;
+                    while ((m = in.read(buf)) > 0) b.write(buf, 0, m);
+                    String s = utf(b.toByteArray());
+                    if (e.getName().equals("gps.csv")) {
+                        ok(s.startsWith(TripStore.GPS_HEADER), "gps header");
+                        eq(s.split("\n").length, 1 + total / 70);
+                    }
+                    if (e.getName().equals("bike-info.json")) ok(s.contains("SYNTHETIC0000VIN1") && s.contains("latest"), s);
+                    if (e.getName().equals("trip.json")) {
+                        ok(s.contains("\"rows\":" + total) && s.contains("\"duration_ms\":" + duration) && s.contains("\"complete\":true")
+                                && s.contains("\"gps\":" + true) && s.contains("\"gps\":3600"), s);
+                    }
+                }
+            }
+        }
+        eq(names, Arrays.asList("ecu.csv", "gps.csv", "events.csv", "timing.csv", "bike-info.json", "trip.json"));
+        String bike = TripStore.bike(t.dir());
+        ok(bike.contains("\"startup\":\"Experimental bike information\\nVIN: SYNTHETIC0000VIN1 (synthetic)\\n\""), bike);
+        Runtime rt = Runtime.getRuntime();
+        ok(rt.maxMemory() <= 100L * 1024 * 1024, "run under -Xmx96m, max " + rt.maxMemory());
     }
 }

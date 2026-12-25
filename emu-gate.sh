@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Emulator smoke gate for GearLink v0.5 via `orca emulator` on AVD orca35 (API 35, 1080x2400, 420 dpi). Run after build.sh: bash emu-gate.sh [avd]
+# No Bluetooth bike: checks launch, four tabs, customize mode, recreation, Back, touch-target sizes, labels and crashes.
+set -u
+cd "$(dirname "$0")"
+W="--worktree path:$PWD"; ADB="$HOME/Android/Sdk/platform-tools/adb -s emulator-5554"; O=.scratch/emu; mkdir -p $O
+AVD=${1:-orca35}
+orca emulator attach "$AVD" $W --json >/dev/null || { echo "FAIL attach $AVD"; exit 1; }
+orca emulator install GearLink.apk --reinstall $W --json >/dev/null || { echo "FAIL install"; exit 1; }
+fail=0; pass=0
+ok(){ if [ "$1" = 0 ]; then pass=$((pass+1)); echo "ok   $2"; else fail=$((fail+1)); echo "FAIL $2"; fi; }
+ax(){ orca emulator ax $W --json | jq '.result' > $O/$1.json; }
+# flat list: clickable nodes with size and label
+audit(){ python3 - "$O/$1.json" <<'PY'
+import json,sys
+t=json.load(open(sys.argv[1])); bad=[]; n=0
+def text(x): return (x.get('contentDesc') or x.get('text') or '').strip() or any(text(c) for c in x.get('children',[]))
+def walk(x,view):
+    global n
+    b=x.get('bounds',{}); w=b.get('right',0)-b.get('left',0); h=b.get('bottom',0)-b.get('top',0)
+    if 'ScrollView' in x.get('className',''): view=b
+    clipped = view is not None and x is not None and (b.get('bottom',0)>=view['bottom']-1 or b.get('top',0)<=view['top']+1) and 'ScrollView' not in x.get('className','')
+    if x.get('clickable') and x.get('packageName')=='local.gearlink' and not clipped:
+        n+=1; lab=x.get('contentDesc') or x.get('text') or ''
+        if min(w,h)<126: bad.append(f"small {w}x{h} {lab!r}")
+        if not text(x): bad.append(f"unlabelled {x['className']} {w}x{h}")
+    for c in x.get('children',[]): walk(c,view)
+walk(t,None); print(n, len(bad)); [print('  ',m) for m in bad]
+PY
+}
+center(){ python3 - "$O/$1.json" "$2" <<'PY'
+import json,sys
+t=json.load(open(sys.argv[1])); want=sys.argv[2]
+def walk(x):
+    lab=(x.get('contentDesc') or '')+'|'+(x.get('text') or '')
+    if x.get('clickable') and want in lab:
+        b=x['bounds']; print((b['left']+b['right'])/2/1080,(b['top']+b['bottom'])/2/2400); sys.exit()
+    for c in x.get('children',[]): walk(c)
+walk(t); sys.exit(1)
+PY
+}
+tap(){ local c; c=$(center "$1" "$2") || { echo "  no clickable '$2'"; return 1; }; orca emulator tap $c $W --json >/dev/null; sleep 1.5; }
+alive(){ $ADB shell pidof local.gearlink >/dev/null; }
+has(){ grep -q -- "$2" $O/$1.json; }
+
+$ADB logcat -c
+$ADB shell am force-stop local.gearlink; orca emulator launch local.gearlink $W --json >/dev/null; sleep 4
+alive; ok $? "app launches and stays running"
+for t in Ride Trips Data Devices; do
+  ax cur; tap cur "$t"; r=$?; ax $t; $ADB exec-out screencap -p > $O/$t.png
+  ok $r "tap $t tab"; alive; ok $? "$t: still running"
+  a=$(audit $t); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "$t: every clickable >= 48 dp and labelled (top)"
+  $ADB shell input swipe 540 1800 540 400 300; sleep 1; ax $t-end; $ADB exec-out screencap -p > $O/$t-end.png
+  a=$(audit $t-end); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "$t: every clickable >= 48 dp and labelled (scrolled)"
+  $ADB shell input swipe 540 400 540 1800 300; sleep 1
+done
+has Ride 'Engine RPM\|RPM'; ok $? "Ride shows RPM"
+has Ride 'decoded experimentally'; ok $? "Ride experimental note"
+has Data 'decoded experimentally'; ok $? "Data experimental note"
+has Trips 'Start trip'; ok $? "Trips shows Start trip"
+has Devices 'GearLink never scans'; ok $? "Devices footer"
+! grep -qi '"EXP"' $O/Ride.json $O/Data.json; ok $? "no EXP pills"
+# customize mode
+ax cur; tap cur Ride; ax cur; tap cur Customize; r=$?; ax custom; $ADB exec-out screencap -p > $O/customize.png
+ok $r "open Customize"; has custom 'Done'; ok $? "customize bar has Done"; has custom 'Reset'; ok $? "customize bar has Reset"
+for s in Halo Horizon Focus Twin; do ax cur; tap cur "$s"; r=$?; $ADB exec-out screencap -p > $O/style-$s.png; ok $r "style $s"; alive; ok $? "$s: still running"; done
+a=$(audit custom); echo "$a" | sed 's/^/  /'
+# recreation while customizing, then Back exits customize
+$ADB shell cmd uimode night yes; sleep 2; $ADB shell cmd uimode night no; sleep 2
+alive; ok $? "survives recreation"; ax rec; has rec 'Done'; ok $? "customize mode restored after recreation"
+$ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax back; ! has back '"text": "Done"'; ok $? "Back exits customize mode"; alive; ok $? "still running after Back"
+ax cur; tap cur Horizon >/dev/null 2>&1; ax cur; tap cur Customize && { ax cur; tap cur Horizon; ax cur; tap cur Done; }
+# animations off
+$ADB shell settings put global animator_duration_scale 0; ax cur; tap cur Trips; tap cur Ride; alive; ok $? "runs with animations off"; $ADB shell settings put global animator_duration_scale 1
+# crashes
+$ADB logcat -d > $O/logcat.txt; ! grep -E 'FATAL EXCEPTION|AndroidRuntime: Process: local.gearlink|ANR in local.gearlink' $O/logcat.txt; ok $? "no crash or ANR in logcat"
+echo "$pass passed, $fail failed"; [ $fail = 0 ]

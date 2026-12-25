@@ -452,5 +452,17 @@ final class Session {
         return approximate ? "GPS · approximate" : "GPS · precise";
     }
 
+    /** Chooses an enabled location provider the granted permission allows; GPS needs precise access. */
+    static String provider(boolean fine, boolean coarse, java.util.function.Predicate<String> enabled) {
+        if (fine && enabled.test("gps")) return "gps";
+        if (!fine && !coarse) return null;
+        if (enabled.test("fused")) return "fused";
+        if (enabled.test("network")) return "network";
+        return null;
+    }
+
+    /** Location.getElapsedRealtimeNanos() on the same clock as SystemClock.elapsedRealtime(). */
+    static long elapsedMs(long nanos) { return nanos / 1000000L; }
+
     private static String plain(double v) { return BigDecimal.valueOf(v).toPlainString(); }
 }

@@ -138,6 +138,7 @@ public class SessionCheck {
         overload();
         storageFailure();
         gps();
+        gpsPolicy();
         clocks();
         endToEnd();
         for (File t : temps) wipe(t);
@@ -596,5 +597,41 @@ public class SessionCheck {
         byte[] buf = new byte[8192];
         for (int k; (k = in.read(buf)) > 0; ) b.write(buf, 0, k);
         ok(Arrays.equals(b.toByteArray(), csv.toByteArray()), "zip ecu matches csv");
+    }
+
+    static void gpsPolicy() throws Exception {
+        Set<String> on = new HashSet<String>(Arrays.asList("gps", "network", "fused"));
+        eq(Session.provider(true, true, on::contains), "gps");
+        eq(Session.provider(false, true, on::contains), "fused");
+        on.remove("gps");
+        eq(Session.provider(true, true, on::contains), "fused");
+        on.remove("fused");
+        eq(Session.provider(false, true, on::contains), "network");
+        on.clear();
+        ok(Session.provider(true, true, on::contains) == null, "no enabled provider");
+        ok(Session.provider(false, false, p -> true) == null, "no permission, no provider");
+        eq(Session.elapsedMs(5_123_999_999L), 5123);
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        r.s.startTrip(BIKE, true);
+        int gen = r.host.trip;
+        r.advance(500);
+        ok(r.s.fix(gen, r.elapsed[0], r.wall[0], 1.3, 103.8, 5, 1.0), "fix");
+        r.advance(500);
+        r.s.gpsProvider(gen, false);
+        eq(r.s.gpsLabel(), "GPS turned off in Android");
+        r.s.gpsProvider(gen, false);
+        r.advance(500);
+        r.s.gpsProvider(gen, true);
+        ok(!r.s.fix(gen, r.elapsed[0] - 1000, r.wall[0], 1.3, 103.8, 5, 1.0), "old cached fix after provider returns");
+        ok(r.s.fix(gen, r.elapsed[0], r.wall[0], 1.31, 103.8, 5, 1.0), "fresh fix after provider returns");
+        r.feed(link, 1, engine(1000, 3, 191, 10));
+        File dir = r.s.trip().dir();
+        r.s.stopTrip(gen, "Stopped by user");
+        r.s.gpsProvider(gen, false);
+        String ev = lines(dir, "events").toString();
+        eq(ev.split("gps_unavailable", -1).length - 1, 1);
+        eq(ev.split("gps_available", -1).length - 1, 2);
+        eq(lines(dir, "gps").size(), 2);
     }
 }

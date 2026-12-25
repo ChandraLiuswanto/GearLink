@@ -91,6 +91,7 @@ final class DataTab {
     void refresh() {
         Session s = host.session();
         if (s == null || rowsText == null) return;
+        if (s.meter.live.size() != keys.size()) { host.rerender(); return; }
         long now = SystemClock.elapsedRealtime();
         for (int i = 0; i < keys.size(); i++) {
             String key = keys.get(i);

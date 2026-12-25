@@ -140,6 +140,7 @@ public class SessionCheck {
         gps();
         gpsPolicy();
         pendingStart();
+        notices();
         clocks();
         endToEnd();
         for (File t : temps) wipe(t);
@@ -634,6 +635,29 @@ public class SessionCheck {
         eq(ev.split("gps_unavailable", -1).length - 1, 1);
         eq(ev.split("gps_available", -1).length - 1, 2);
         eq(lines(dir, "gps").size(), 2);
+    }
+
+    static void notices() {
+        long t = 1000;
+        Session.PendingStart p = new Session.PendingStart();
+        p.request("b", t); p.result(true, t + 5);
+        eq(p.takeNotice(), Session.PendingStart.INTERRUPTED);
+        ok(p.takeNotice() == null, "once");
+        p.request("b", t); p.result(false, t + Session.PendingStart.WINDOW_MS);
+        eq(p.takeNotice(), Session.PendingStart.EXPIRED);
+        p.request("b", t); p.result(false, t + 1);
+        ok(p.take(true, true, t + 2).equals("b"), "grant");
+        ok(p.takeNotice() == null, "no notice on success");
+        p.request("b", t);
+        ok(p.take(true, true, t + Session.PendingStart.WINDOW_MS) == null, "expired");
+        eq(p.takeNotice(), Session.PendingStart.EXPIRED);
+        p.request("b", t); p.result(true, t + 1);
+        p.request("c", t);
+        ok(p.takeNotice() == null, "request clears");
+        p.result(true, t + 1); p.clear();
+        ok(p.takeNotice() == null, "clear clears");
+        p.request("b", t);
+        ok(Session.PendingStart.restore(p.save()).takeNotice() == null, "restore");
     }
 
     static void pendingStart() {

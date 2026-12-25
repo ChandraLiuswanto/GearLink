@@ -472,9 +472,15 @@ final class Session {
     static final class PendingStart {
         static final long WINDOW_MS = 60000;
         private String key;
+        static final String INTERRUPTED = "Start was interrupted. Tap Start trip again.";
+        static final String EXPIRED = "Start request expired. Tap Start trip again.";
         private long requested, delivered = -1;
+        private String notice;
+
+        String takeNotice() { String n = notice; notice = null; return n; }
 
         void request(String bike, long now) {
+            notice = null;
             key = bike;
             requested = now;
             delivered = -1;
@@ -483,7 +489,8 @@ final class Session {
         /** Permission result; interrupted means Android returned no grants, so the user made no choice. */
         void result(boolean interrupted, long now) {
             if (key == null) return;
-            if (interrupted || now - requested >= WINDOW_MS || now < requested) clear();
+            if (interrupted) { clear(); notice = INTERRUPTED; }
+            else if (now - requested >= WINDOW_MS || now < requested) { clear(); notice = EXPIRED; }
             else delivered = now;
         }
 
@@ -492,7 +499,7 @@ final class Session {
         /** Returns the bike to start exactly once when visible and bound; otherwise keeps waiting or expires. */
         String take(boolean resumed, boolean bound, long now) {
             if (key == null) return null;
-            if (now - requested >= WINDOW_MS || now < requested) { clear(); return null; }
+            if (now - requested >= WINDOW_MS || now < requested) { clear(); notice = EXPIRED; return null; }
             if (delivered < 0 || !resumed || !bound) return null;
             String bike = key;
             clear();
@@ -500,6 +507,7 @@ final class Session {
         }
 
         void clear() {
+            notice = null;
             key = null;
             delivered = -1;
         }

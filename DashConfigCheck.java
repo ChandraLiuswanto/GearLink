@@ -1,0 +1,56 @@
+package local.gearlink;
+
+import java.util.*;
+
+public class DashConfigCheck {
+    static int n = 0;
+    static void ok(boolean c, String m) { n++; if (!c) throw new AssertionError(m); }
+    static List<String> L(String... s) { return Arrays.asList(s); }
+    static final List<String> DT = L("Throttle", "Fuel flow", "Load", "Intake air", "Injection", "Ignition");
+    static void isDefaults(DashConfig c, String m) {
+        ok(c.style == DashConfig.Style.HORIZON && c.main.equals("RPM") && c.second.equals("Speed") && c.tiles.equals(DT), m);
+    }
+    public static void main(String[] a) {
+        long start = System.nanoTime();
+        DashConfig d = DashConfig.defaults();
+        isDefaults(d, "defaults");
+        isDefaults(DashConfig.parse(d.save()), "roundtrip defaults");
+        DashConfig c = d.style(DashConfig.Style.TWIN).main("Throttle").second("Battery")
+            .replace(0, "O₂").replace(1, "FI code");
+        DashConfig p = DashConfig.parse(c.save());
+        ok(p.style == DashConfig.Style.TWIN && p.main.equals("Throttle") && p.second.equals("Battery")
+            && p.tiles.equals(c.tiles) && p.tiles.get(0).equals("O₂") && p.tiles.get(1).equals("FI code"), "custom roundtrip");
+        isDefaults(DashConfig.parse(null), "null");
+        isDefaults(DashConfig.parse(""), "empty");
+        isDefaults(DashConfig.parse("garbage\n\u0000"), "garbage");
+        DashConfig q = DashConfig.parse("style=NOPE\nmain=Odometer\nsecond=Mode\n");
+        isDefaults(q, "bad values");
+        q = DashConfig.parse("style=FOCUS\ntiles=");
+        ok(q.style == DashConfig.Style.FOCUS && q.tiles.isEmpty(), "empty tiles");
+        q = DashConfig.parse("tiles=Load|Load|Nope|Mode|O₂|Long trim|Short trim|TPS|Ignition|Injection|Odometer|FI code");
+        ok(q.tiles.equals(L("Load", "Mode", "O₂", "Long trim", "Short trim", "TPS", "Ignition", "Injection")) && q.tiles.size() == 8, "cap 8");
+        ok(d.add("Load") == d, "dup add");
+        ok(d.add("Nope") == d, "unknown add");
+        DashConfig f = d.add("Mode").add("TPS");
+        ok(f.full() && f.tiles.size() == 8, "full");
+        ok(f.add("Odometer") == f, "9th");
+        ok(d.replace(0, "Load") == d, "replace dup elsewhere");
+        ok(d.replace(0, "Throttle").tiles.equals(DT), "replace same");
+        ok(d.replace(0, "Mode").tiles.get(0).equals("Mode"), "replace ok");
+        ok(d.replace(9, "Mode") == d && d.replace(0, "Nope") == d, "replace bad");
+        ok(d.remove(-1) == d && d.remove(99) == d, "remove range");
+        ok(d.remove(0).tiles.size() == 5, "remove");
+        ok(d.move(0, -1) == d && d.move(5, 1) == d, "move ends");
+        ok(d.move(0, 1).tiles.get(0).equals("Fuel flow") && d.move(0, 1).tiles.get(1).equals("Throttle"), "move swap");
+        ok(d.main("Odometer") == d, "main tile");
+        ok(d.main("Speed") != d && d.main("Speed").main.equals("Speed"), "main speed");
+        ok(d.shown("Load") && !d.shown("Mode"), "shown");
+        Set<String> meter = new HashSet<>(L("RPM", "Speed", "Battery", "Throttle", "Load", "Intake pressure", "Injection", "Ignition", "TPS", "Fuel flow"));
+        Set<String> g = new HashSet<>();
+        for (DashConfig.Reading r : DashConfig.GAUGES) g.add(r.key);
+        ok(g.equals(meter), "gauge keys");
+        ok(DashConfig.TILES.size() == 20 && DashConfig.gauge("Nope") == null && DashConfig.tile("Odometer").unit.equals("km"), "catalog");
+        try { d.tiles.add("x"); ok(false, "mutable"); } catch (UnsupportedOperationException e) { ok(true, ""); }
+        System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
+    }
+}

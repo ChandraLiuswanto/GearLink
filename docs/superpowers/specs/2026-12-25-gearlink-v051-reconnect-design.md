@@ -1,6 +1,6 @@
 # GearLink v0.5.1 auto-reconnect, screen on and minor fixes Design
 
-**Status:** Approved (since 2026-12-25 16:58 WIB)
+**Status:** Done (since 2026-12-25 17:32 WIB)
 
 ## Intent
 
@@ -146,3 +146,4 @@ These are the builder's or my calls unless marked as the user's.
 - 2026-12-25 16:56 WIB: Draft
 - 2026-12-25 16:58 WIB: Waiting approval
 - 2026-12-25 16:58 WIB: Approved
+- 2026-12-25 17:32 WIB: Done

@@ -24,6 +24,7 @@ final class AnalysisCheck {
             AnalysisCheck::tickGap,
             AnalysisCheck::packetGap,
             AnalysisCheck::initialSilence,
+            AnalysisCheck::gapBeforeGpsEdge,
             AnalysisCheck::missingRpm,
             AnalysisCheck::sparseRpm,
             AnalysisCheck::gapBoundary
@@ -170,6 +171,7 @@ final class AnalysisCheck {
         analysis.gpsAvailable(1000, false);
         analysis.gpsAvailable(1500, true);
         analysis.gpsAvailable(1400, false);
+        analysis.ecu(1750, 0xfffe, new byte[] {1});
         analysis.gpsAvailable(2000, true);
         analysis.gpsAvailable(2500, false);
         assert emitted.equals(Arrays.asList("0,gps_unavailable,,\n", "1500,gps_available,,\n",
@@ -217,6 +219,17 @@ final class AnalysisCheck {
         analysis.tick(2000);
         analysis.ecu(4000, 1, live(0, 0, 128, 0));
         assert emitted.equals(Arrays.asList("2000,signal_gap,,\n")) : emitted;
+    }
+
+    private static void gapBeforeGpsEdge() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.ecu(0, 1, live(1200, 0, 128, 0));
+        analysis.gpsAvailable(1000, true);
+        analysis.gpsAvailable(2100, false);
+        analysis.tick(2200);
+        assert emitted.equals(Arrays.asList("1000,gps_available,,\n", "2000,signal_gap,,\n",
+            "2100,gps_unavailable,,\n")) : emitted;
     }
 
     private static void missingRpm() {

@@ -95,6 +95,8 @@ final class TripAnalysis {
 
     void gpsAvailable(long ms, boolean available) {
         if (ms < 0 || ms < lastAvailabilityMs) return;
+        // Emit a due ECU gap before the newer GPS event if a tick has not run yet.
+        tick(ms);
         boolean changed = lastAvailabilityMs < 0 || gpsIsAvailable != available;
         lastAvailabilityMs = ms;
         gpsIsAvailable = available;

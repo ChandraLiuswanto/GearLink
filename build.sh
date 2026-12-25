@@ -23,7 +23,7 @@ javac --release 8 -cp "$j" -d "$out/classes" "${production[@]}"
 javac --release 8 -cp "$out/classes:$j" -d "$out/checks" "${checks[@]}"
 for source in "${checks[@]}"; do
     # Keep test counts and timings visible without overriding the packaging gate summary.
-    java -ea -cp "$out/classes:$out/checks" "local.gearlink.${source%.java}" |
+    java -Xmx96m -ea -cp "$out/classes:$out/checks" "local.gearlink.${source%.java}" |
         awk -v check="${source%.java}" '{
             if (match($0, / in [0-9.]+s$/))
                 $0 = substr($0, 1, RSTART - 1) " (elapsed: " substr($0, RSTART + 4) ")"

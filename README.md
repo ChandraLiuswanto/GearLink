@@ -1,6 +1,6 @@
 # GearLink
 
-Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear Ultima Hybrid. Pair in Android first, then choose the bike in GearLink. Once GearLink successfully subscribes to a bike’s notifications, Ride offers Connect for that bike on later launches. GearLink does not scan or connect automatically, has no internet access and never sends commands to the bike; its only Bluetooth write enables notifications.
+Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear Ultima Hybrid. Pair in Android first, then choose the bike in GearLink. Once GearLink successfully subscribes to a bike’s notifications, it remembers that bike and connects to it automatically each time you open GearLink. GearLink does not scan, has no internet access and never sends commands to the bike; its only Bluetooth write enables notifications.
 
 Test while parked. RPM was observed on one bike; other readings are experimental and may not match your model.
 
@@ -11,19 +11,27 @@ The bottom bar has four tabs.
 - Ride shows the connection, the main and second gauges and up to eight reading tiles. Values older than two seconds, missing values or a disconnected bike show `—`; a fresh zero shows 0. Gauge ranges are display ranges only, never warnings or limits.
 - Trips starts and stops a recording, holds the Phone GPS choice and lists saved trips for review.
 - Data shows every live reading, the 10,000-row live buffer with its CSV export, Bike Info and the received records.
-- Devices lists the current, remembered and other Android-paired devices, with Connect, Disconnect and Forget.
+- Devices lists the current, remembered and other Android-paired devices, with Connect, Disconnect and Forget, and shows when each remembered bike was last connected.
 
-Tap Customize dashboard on Ride to edit it in place: choose a style (Halo, Horizon, Focus or Twin), tap a gauge or tile to replace it, and add, move or remove tiles. Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records without affecting the recording.
+Tap Customize on Ride to edit it in place: choose a style (Halo, Horizon, Focus or Twin), tap a gauge or tile to replace it, and add, move or remove tiles. Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records without affecting the recording.
+
+## Connection
+
+When you open GearLink it connects to the most recent remembered bike that is still paired. If the link drops, or the bike is off when you open GearLink, it retries about 2, 4 and 8 seconds later and then waits for the bike to appear, for example when you switch the ignition back on. Ride and Devices show “Reconnecting…” meanwhile. Tap Disconnect to stop connecting; GearLink then stays disconnected until you tap Connect or reopen it after Android closes it.
+
+Without a recording trip, leaving GearLink disconnects and stops reconnecting, and GearLink never connects while closed. The screen stays on while GearLink is open and visible, without changing brightness; it can turn off normally once you leave GearLink.
 
 ## Recording a trip
 
-Open Trips while parked, choose whether to save phone GPS, then tap Start trip. GearLink remembers the GPS choice on this phone and shows it before every start. GPS is off until you turn it on.
+Open Trips while parked, choose whether to save phone GPS, then tap Start trip. Start trip is available whenever a remembered bike is paired, even when it is not connected; GearLink connects first. GearLink remembers the GPS choice on this phone and shows it before every start. GPS is off until you turn it on.
 
 A recording service owns the Bluetooth connection. If the bike is already connected, the trip attaches to that connection and saves the current Bike Info snapshot with its original receipt times; earlier rows are not added to the trip. Otherwise GearLink prepares storage first, then connects and subscribes. Every valid ECU record is saved, including unknown IDs, with no 10,000-row limit. Recording continues with the screen locked, while you use other apps and when RPM is zero.
 
 Android shows a notification with Stop while a trip records. It contains no identifiers or coordinates. If notifications are denied, open GearLink and tap Stop recording in Trips.
 
-A trip ends when you tap Stop, when the bike disconnects, when Nearby devices permission or Bluetooth is lost, or when storage fails or is full. GearLink then finalizes the trip once and shows the reason. It never restarts a trip by itself, switches bikes mid-trip or merges separate trips. If the app is killed, the saved rows are kept and the trip appears as Interrupted the next time GearLink starts.
+If the bike connection drops or Bluetooth turns off during a trip, the trip keeps recording GPS (when on) while GearLink reconnects, and the notification says “Reconnecting to the bike…”. The trip records a `bt_lost` event when the link drops and a `bt_restored` event when it returns, and continues with the same bike. If the bike is not back within 5 minutes, the trip ends with a disconnect reason.
+
+A trip ends when you tap Stop, when the bike stays disconnected for 5 minutes, when Nearby devices permission is lost or the bike is unpaired, or when storage fails or is full. GearLink then finalizes the trip once and shows the reason. It never restarts a trip by itself, switches bikes mid-trip or merges separate trips. If the app is killed, the saved rows are kept and the trip appears as Interrupted the next time GearLink starts.
 
 Rows are written off the main thread and committed to disk at least once per second. If the writer falls behind or a write fails, recording stops and the trip is marked incomplete rather than silently dropping rows.
 
@@ -66,11 +74,18 @@ Do these while parked with the engine safe to run. Never reproduce a road fault 
 - Start a trip with GPS off from a disconnected state, then another while already connected. Lock the screen for at least two minutes, switch to other apps, rotate the screen and return. Saved rows should keep increasing.
 - Stop from the notification. Start again and stop from Trips. Deny notifications once and check that Trips explains how to stop.
 - Turn GPS on, allow precise location, and check that fixes appear. Repeat with approximate only and with location denied: ECU recording must continue and the GPS label must say what happened. Turn device location off mid-trip and back on.
-- Switch the ignition off during a parked trip and check that the trip ends with a disconnect reason.
+- Switch the ignition off during a parked trip and back on within a minute: the trip shows Reconnecting, then continues with `bt_lost` and `bt_restored` events. Leave it off for more than 5 minutes and check that the trip ends with a disconnect reason.
 - Force-stop GearLink during a parked trip, reopen it, and check that the trip appears as Interrupted and opens for review.
 - Review a trip: move the cursor, open events, toggle the Ultima estimate, view startup and latest Bike Info. Export CSV and ZIP after accepting the warnings, cancel one export, and delete a test trip. Do not share the files.
-- Reboot. Check that GearLink does not connect automatically and Connect on Ride selects the last successful bike. Disconnect, forget the shortcut and confirm the bike is still paired in Android.
+- Reboot. Check that GearLink does not connect before you open it, then connects to the last successful bike when opened. Disconnect, forget the shortcut and confirm the bike is still paired in Android.
 - Check recovery with Bluetooth off, Nearby devices denied, and the remembered bike unpaired. Each case should offer an Android action to restore access or pairing.
+
+## v0.5.1 device checks (not yet performed)
+
+- With GearLink open and no trip, switch the ignition off and on: Ride shows Reconnecting…, then live values return without tapping anything. The screen stays on throughout.
+- Walk out of Bluetooth range with the phone and come back: GearLink reconnects by itself, and Devices shows the last connected time.
+- Tap Disconnect, then switch the ignition off and on: GearLink stays disconnected until you tap Connect.
+- Leave GearLink without a trip: the bike disconnects and the screen can turn off normally.
 
 ## v0.5 device checks (not yet performed)
 

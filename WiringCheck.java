@@ -1,0 +1,77 @@
+package local.gearlink;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.Locale;
+
+/** Source checks for the Android glue that the JVM cannot run: service, shell and README wiring. */
+public class WiringCheck {
+    private static int n;
+
+    public static void main(String[] args) throws IOException {
+        long start = System.nanoTime();
+        String main = read("Main.java"), service = read("RecorderService.java"), readme = read("README.md");
+
+        // 1. Keep-screen-on flag and auto-connect on open.
+        check(main.contains("FLAG_KEEP_SCREEN_ON"), "Main sets FLAG_KEEP_SCREEN_ON");
+        check(main.contains("autoConnect()"), "Main calls autoConnect()");
+
+        // 2. Leaving the screen hides instead of a manual Disconnect.
+        String onStop = body(main, "void onStop()");
+        check(onStop.contains("hide()") && !onStop.contains("disconnect("), "onStop hides, never disconnects");
+
+        // 3. Background connect and the timestamped history format.
+        check(service.contains("connectGatt(RecorderService.this, background,"), "connectGatt passes background");
+        check(service.contains("Recent.parse("), "history read with Recent.parse");
+
+        // 4. Reconnecting notification text.
+        check(service.contains("Reconnecting to the bike…"), "notification says Reconnecting to the bike…");
+
+        // 5. The Visible Start Javadoc documents beginTrip (#16).
+        String[] lines = service.split("\n", -1);
+        int at = -1;
+        for (int i = 0; i < lines.length; i++) if (lines[i].contains("/** Visible Start only")) { at = i; break; }
+        check(at >= 0, "Visible Start Javadoc present");
+        int next = at;
+        while (next < lines.length && !lines[next].contains("*/")) next++;
+        next++;
+        check(next < lines.length && lines[next].contains("String beginTrip("), "Javadoc sits above beginTrip");
+
+        // 6. README describes v0.5.1 behaviour with the exact button text.
+        check(readme.contains("Reconnecting"), "README mentions Reconnecting");
+        check(readme.contains("5 minutes"), "README mentions 5 minutes");
+        check(readme.contains("screen stays on"), "README mentions screen stays on");
+        check(readme.contains("Customize") && !readme.contains("Customize dashboard"), "README uses Customize");
+
+        // 7. Start is offered whenever a preferred bike exists (#14).
+        check(body(main, "boolean canStart()").contains("preferred()"), "canStart uses preferred()");
+
+        System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError(what);
+        n++;
+    }
+
+    private static String read(String name) throws IOException {
+        return new String(Files.readAllBytes(Paths.get(name)), StandardCharsets.UTF_8);
+    }
+
+    /** The brace-balanced body of the first method whose signature contains {@code sig}, or "". */
+    private static String body(String src, String sig) {
+        int at = src.indexOf(sig);
+        if (at < 0) return "";
+        int open = src.indexOf('{', at);
+        if (open < 0) return "";
+        int depth = 0;
+        for (int i = open; i < src.length(); i++) {
+            char c = src.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) return src.substring(open, i + 1);
+        }
+        return "";
+    }
+}

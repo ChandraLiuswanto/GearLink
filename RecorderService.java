@@ -54,7 +54,9 @@ public class RecorderService extends Service {
     private LocationManager locations;
     private LocationListener gpsListener;
     private String gpsProvider;
-    private boolean gpsChoice, foreground, changePosted;
+    private boolean gpsChoice, foreground, changePosted, notifiedReconnecting;
+    /** The armed trip shown in the notification, or -1 while preparing. */
+    private int shownTrip = -1;
     Session session;
     File root;
 
@@ -88,9 +90,9 @@ public class RecorderService extends Service {
         adapter = getSystemService(BluetoothManager.class).getAdapter();
         locations = getSystemService(LocationManager.class);
         String note = null;
-        List<String> keys = new ArrayList<>();
-        try { for (String line : read(history)) if (BluetoothAdapter.checkBluetoothAddress(line)) keys.add(line); }
-        catch (IOException e) { note = "Could not read remembered devices."; }
+        Recent recent;
+        try { recent = Recent.parse(read(history), BluetoothAdapter::checkBluetoothAddress); }
+        catch (IOException e) { recent = new Recent(new ArrayList<>()); note = "Could not read remembered devices."; }
         try { gpsChoice = read(gpsFile).contains("on"); } catch (IOException ignored) { gpsChoice = false; }
         try {
             List<String> lines = read(dashFile);
@@ -98,7 +100,7 @@ public class RecorderService extends Service {
         } catch (IOException ignored) { dash = DashConfig.defaults(); }
         session = new Session(System::currentTimeMillis, SystemClock::elapsedRealtime, transport, this::saveHistory,
                 (utc, gps, header, startup) -> TripStore.open(root, utc, gps, header, startup),
-                IO, ui::post, host, new Recent(keys));
+                IO, ui::post, host, recent);
         if (note != null) session.note(note);
         synchronized (RecorderService.class) {
             if (!recovered) {
@@ -124,7 +126,7 @@ public class RecorderService extends Service {
     @Override public void onDestroy() {
         ui.removeCallbacksAndMessages(null);
         stopLocation();
-        session.disconnect("Disconnected. Reconnect when ready.");
+        session.shutdown(Session.DISCONNECTED);
         listeners.clear();
         super.onDestroy();
     }
@@ -136,10 +138,8 @@ public class RecorderService extends Service {
     Map<String, BluetoothDevice> paired() { return paired; }
     boolean gpsChoice() { return gpsChoice; }
 
-    void forget(String key) {
-        session.recent.forget(key);
-        saveHistory(session.recent.keys());
-    }
+    /** Session saves the remembered-devices file itself. */
+    void forget(String key) { session.forget(key); }
 
     void gpsChoice(boolean on) {
         gpsChoice = on;
@@ -147,7 +147,6 @@ public class RecorderService extends Service {
         IO.execute(() -> { try { write(file, on ? "on\n" : "off\n"); } catch (IOException e) { ui.post(() -> session.note("Could not save the GPS choice.")); } });
     }
 
-    /** Visible Start only. Returns an error message, or null when the trip is arming. */
     DashConfig dash() { return dash; }
 
     void dash(DashConfig config) {
@@ -158,6 +157,7 @@ public class RecorderService extends Service {
         IO.execute(() -> { try { write(file, text); } catch (IOException e) { ui.post(() -> session.note("Could not save the dashboard layout.")); } });
     }
 
+    /** Visible Start only. Returns an error message, or null when the trip is arming. */
     String beginTrip(String key, boolean gps) {
         if (session.busy()) return null;
         boolean location = gps && (granted(FINE) || granted(COARSE));
@@ -203,6 +203,11 @@ public class RecorderService extends Service {
 
     private final Session.Host host = new Session.Host() {
         public void changed() {
+            boolean reconnecting = session.reconnecting();
+            if (foreground && reconnecting != notifiedReconnecting) {
+                notifiedReconnecting = reconnecting;
+                getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(shownTrip));
+            }
             if (changePosted) return;
             changePosted = true;
             ui.post(() -> {
@@ -213,6 +218,7 @@ public class RecorderService extends Service {
 
         public void recording(int trip, boolean gps) {
             NotificationManager manager = getSystemService(NotificationManager.class);
+            shownTrip = trip;
             if (foreground) manager.notify(NOTIFICATION, notification(trip));
             if (gps) startLocation(trip);
         }
@@ -225,13 +231,16 @@ public class RecorderService extends Service {
 
     private void leaveForeground() {
         foreground = false;
+        shownTrip = -1;
+        notifiedReconnecting = false;
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf(); // a bound activity keeps the service alive for viewing
     }
 
-    private boolean saveHistory(List<String> keys) {
+    /** Writes {@link Recent#lines()} as given. */
+    private boolean saveHistory(List<String> lines) {
         StringBuilder text = new StringBuilder();
-        for (String key : keys) text.append(key).append('\n');
+        for (String line : lines) text.append(line).append('\n');
         AtomicFile file = history;
         IO.execute(() -> {
             try { write(file, text.toString()); }
@@ -241,9 +250,9 @@ public class RecorderService extends Service {
     }
 
     private final Session.Transport transport = new Session.Transport() {
-        public Object connect(String key) {
+        public Object connect(String key, boolean background) {
             BluetoothDevice bike = paired.get(key);
-            return bike == null ? null : bike.connectGatt(RecorderService.this, false, events, BluetoothDevice.TRANSPORT_LE);
+            return bike == null ? null : bike.connectGatt(RecorderService.this, background, events, BluetoothDevice.TRANSPORT_LE);
         }
 
         public boolean discover(Object link) { return ((BluetoothGatt) link).discoverServices(); }
@@ -358,7 +367,8 @@ public class RecorderService extends Service {
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setContentTitle("GearLink is recording a trip")
-                .setContentText(trip < 0 ? "Preparing…" : "Tap Stop to end the trip.")
+                .setContentText(trip < 0 ? "Preparing…"
+                        : session != null && session.reconnecting() ? "Reconnecting to the bike…" : "Tap Stop to end the trip.")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)

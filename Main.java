@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.window.OnBackInvokedCallback;
@@ -43,6 +44,8 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     private RecorderService service;
     private Session session;
     private boolean resumed, permissionDenied, exporting, exportZip, restoreCustomize;
+    /** Set by each onStart; the first service bind after it auto-connects once. */
+    private boolean autoConnectDue;
     private UiState.Tab tab = UiState.Tab.RIDE;
     private String notice, exportPath, reviewPath, tripsStamp;
     private Session.PendingStart pendingStart = new Session.PendingStart();
@@ -86,6 +89,10 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             loadTrips();
             render();
             startPending();
+            if (autoConnectDue && session != null) {
+                autoConnectDue = false;
+                session.autoConnect();
+            }
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
@@ -109,6 +116,8 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         getWindow().getDecorView().setBackgroundColor(Palette.BG);
         getWindow().setStatusBarColor(Palette.BG);
         getWindow().setNavigationBarColor(Palette.NAV);
+        // The window flag only applies while GearLink is visible; no wake lock.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = components.column();
         root.setBackgroundColor(Palette.BG);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -142,6 +151,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
 
     @Override protected void onStart() {
         super.onStart();
+        autoConnectDue = true;
         bindService(new Intent(this, RecorderService.class), connection, Context.BIND_AUTO_CREATE);
     }
 
@@ -164,9 +174,10 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     }
 
     @Override protected void onStop() {
-        // Without a trip the service is only bound, so it disconnects as v0.3 did when hidden.
+        // Without a trip the service is only bound, so it disconnects when hidden; auto-connect stays allowed.
+        autoConnectDue = false;
         if (service != null) service.unlisten(changed);
-        if (session != null && !session.busy() && session.linked()) session.disconnect("Disconnected. Reconnect when ready.");
+        if (session != null && !session.busy()) session.hide();
         unbindService(connection);
         service = null;
         session = null;
@@ -283,7 +294,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
 
     @Override public String bikeName() {
         if (session == null) return null;
-        String key = session.key() != null ? session.key() : mostRecent();
+        String key = session.preferred() != null ? session.preferred() : mostRecent();
         return key == null ? null : name(key);
     }
 
@@ -333,7 +344,11 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
                 }));
     }
 
-    @Override public String lastConnected(String key) { return null; }
+    @Override public String lastConnected(String key) {
+        if (session == null) return null;
+        return UiState.lastConnected(session.recent.when(key), System.currentTimeMillis(), TimeZone.getDefault(),
+                Locale.getDefault(), android.text.format.DateFormat.is24HourFormat(this));
+    }
 
     private String mostRecent() {
         List<String> keys = session == null ? Collections.<String>emptyList() : session.recent.keys();
@@ -357,7 +372,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     @Override public boolean gpsChoice() { return service != null && service.gpsChoice(); }
     @Override public void gpsChoice(boolean on) { if (service != null) service.gpsChoice(on); }
     @Override public boolean notificationsAllowed() { return getSystemService(NotificationManager.class).areNotificationsEnabled(); }
-    @Override public boolean canStart() { return session != null && session.subscribed(); }
+    @Override public boolean canStart() { return session != null && session.preferred() != null; }
     @Override public List<TripScreen.Saved> trips() { return trips; }
 
     @Override public void startOrStop() {
@@ -366,7 +381,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             session.stopTrip(session.tripGeneration(), "Stopped by user");
             return;
         }
-        String key = session.key() != null ? session.key() : mostRecent();
+        String key = session.preferred();
         if (key == null || !session.paired(key)) {
             notice = "Choose a paired bike before starting a trip.";
             open(UiState.Tab.DEVICES);

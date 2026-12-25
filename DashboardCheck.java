@@ -6,9 +6,16 @@ public class DashboardCheck {
     public static void main(String[] args) {
         long start = System.nanoTime();
         Runnable[] checks = { DashboardCheck::actions, DashboardCheck::callbacks,
-                DashboardCheck::recovery, DashboardCheck::readings, DashboardCheck::devices };
+                DashboardCheck::recovery, DashboardCheck::readings, DashboardCheck::devices, DashboardCheck::deviceActions };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
+    }
+
+    private static void deviceActions() {
+        assert Dashboard.deviceActions(true, true).equals(Arrays.asList("Disconnect"));
+        assert Dashboard.deviceActions(true, false).equals(Arrays.asList("Disconnect"));
+        assert Dashboard.deviceActions(false, true).equals(Arrays.asList("Reconnect", "Forget"));
+        assert Dashboard.deviceActions(false, false).equals(Arrays.asList("Pair in Android", "Forget"));
     }
 
     private static void actions() {

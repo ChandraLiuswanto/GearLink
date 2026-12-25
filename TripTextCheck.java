@@ -42,6 +42,13 @@ public class TripTextCheck {
         eq("03:10 · RPM reached zero · 5 km/h", TripText.event(new String[] {"190000", "rpm_zero", "5", "bad"}));
         eq("1:00:00 · future_kind", TripText.event(new String[] {"3600000", "future_kind"}));
         eq("00:00 · Trip started", TripText.event(new String[] {" x ", "start"}));
+        eq("00:10 · Bluetooth lost", TripText.event(new String[] {"10000", "bt_lost"}, -1));
+        eq("01:15 · Bluetooth restored after 01:05", TripText.event(new String[] {"75000", "bt_restored"}, 10_000));
+        eq("01:15 · Bluetooth restored", TripText.event(new String[] {"75000", "bt_restored"}, -1));
+        eq("01:15 · Bluetooth restored", TripText.event(new String[] {"75000", "bt_restored"}, 80_000));
+        eq("01:15 · Bluetooth restored after 00:00", TripText.event(new String[] {"75000", "bt_restored"}, 75_000));
+        eq("01:15 · Bluetooth restored", TripText.event(new String[] {"75000", "bt_restored"}));
+        eq("00:12 · Trip started", TripText.event(new String[] {"12000", "start"}, 5));
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 }

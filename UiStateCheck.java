@@ -12,6 +12,12 @@ public class UiStateCheck {
         n++;
         if (Double.isNaN(want) ? !Double.isNaN(got) : Math.abs(want - got) > 1e-9) throw new AssertionError("want " + want + " got " + got);
     }
+    static long at(java.util.TimeZone z, int y, int mo, int d, int h, int mi) {
+        java.util.Calendar c = java.util.Calendar.getInstance(z, Locale.US);
+        c.clear();
+        c.set(y, mo, d, h, mi, 0);
+        return c.getTimeInMillis();
+    }
     public static void main(String[] a) {
         long start = System.nanoTime();
         UiState.Tab[] t = UiState.Tab.values();
@@ -25,6 +31,23 @@ public class UiStateCheck {
         eq("Connecting…", UiState.status(true, false, true));
         eq("Live", UiState.status(true, true, true));
         eq("No data · 2 s", UiState.status(true, true, false));
+        for (int i = 0; i < 8; i++)
+            eq("Reconnecting…", UiState.status((i & 1) != 0, (i & 2) != 0, (i & 4) != 0, true));
+        eq("Live", UiState.status(true, true, true, false));
+        eq("Disconnected", UiState.status(false, false, false, false));
+        java.util.TimeZone jk = java.util.TimeZone.getTimeZone("Asia/Jakarta");
+        long now = at(jk, 2026, 11, 25, 8, 5);
+        eq("Last connected today 08:05", UiState.lastConnected(now, now, jk, Locale.US, true));
+        eq("Last connected today 8:05 AM", UiState.lastConnected(now, now, jk, Locale.US, false));
+        eq("Last connected today 09:05", UiState.lastConnected(now + 3_600_000, now, jk, Locale.US, true));
+        eq("Last connected yesterday 23:59", UiState.lastConnected(at(jk, 2026, 11, 24, 23, 59), now, jk, Locale.US, true));
+        eq("Last connected 22 Dec 08:05", UiState.lastConnected(at(jk, 2026, 11, 22, 8, 5), now, jk, Locale.US, true));
+        long ny = at(jk, 2027, 0, 1, 0, 30);
+        eq("Last connected yesterday 23:50", UiState.lastConnected(at(jk, 2026, 11, 31, 23, 50), ny, jk, Locale.US, true));
+        eq("Last connected today 00:10", UiState.lastConnected(at(jk, 2027, 0, 1, 0, 10), ny, jk, Locale.US, true));
+        eq("Last connected 30 Dec 23:50", UiState.lastConnected(at(jk, 2026, 11, 30, 23, 50), ny, jk, Locale.US, true));
+        eq(true, UiState.lastConnected(0, now, jk, Locale.US, true) == null);
+        eq(true, UiState.lastConnected(-1, now, jk, Locale.US, true) == null);
         eq("4,107", UiState.value("RPM", "4107"));
         eq("21", UiState.value("Speed", "21 km/h"));
         eq("14.06", UiState.value("Battery", "14.06 V"));

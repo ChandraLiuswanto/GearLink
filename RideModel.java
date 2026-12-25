@@ -7,6 +7,21 @@ import java.math.RoundingMode;
 final class RideModel {
     private RideModel() {}
 
+    static final class NameCache {
+        private String key, value;
+        private boolean has;
+        String get(String k, java.util.function.Function<String, String> lookup) {
+            if (k == null) return null;
+            if (!has || !k.equals(key)) { value = lookup.apply(k); key = k; has = true; }
+            return value;
+        }
+        void clear() { key = null; value = null; has = false; }
+    }
+
+    static boolean changed(CharSequence current, String next) {
+        return !java.util.Objects.equals(current == null ? null : current.toString(), next);
+    }
+
     static String[] ticks(DashConfig.Reading r) {
         boolean rpm = "RPM".equals(r.key);
         double scale = rpm ? 1000 : 1;

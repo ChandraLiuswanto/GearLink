@@ -27,6 +27,10 @@ final class TripText {
     }
 
     static String event(String[] e) {
+        return event(e, -1);
+    }
+
+    static String event(String[] e, long lostMs) {
         long ms;
         try { ms = Long.parseLong(e[0].trim()); } catch (NumberFormatException x) { ms = 0; }
         String name;
@@ -38,6 +42,10 @@ final class TripText {
             case "gps_unavailable": name = "Phone GPS unavailable"; break;
             case "rpm_zero": name = "RPM reached zero"; break;
             case "rpm_positive": name = "RPM rose above zero"; break;
+            case "bt_lost": name = "Bluetooth lost"; break;
+            case "bt_restored":
+                name = lostMs >= 0 && lostMs <= ms ? "Bluetooth restored after " + UiState.clock(ms - lostMs) : "Bluetooth restored";
+                break;
             default: name = e[1];
         }
         StringBuilder s = new StringBuilder(UiState.clock(ms)).append(" · ").append(name);

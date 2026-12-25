@@ -15,6 +15,11 @@ final class Dashboard {
         return connected ? "Disconnect" : (saved ? "Reconnect" : "Choose device");
     }
 
+    static java.util.List<String> deviceActions(boolean active, boolean paired) {
+        if (active) return java.util.Arrays.asList("Disconnect");
+        return paired ? java.util.Arrays.asList("Reconnect", "Forget") : java.util.Arrays.asList("Pair in Android", "Forget");
+    }
+
     static boolean current(Object active, Object callback) {
         return active != null && active == callback;
     }

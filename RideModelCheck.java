@@ -63,6 +63,21 @@ public class RideModelCheck {
         near(1, UiState.fraction(15, b.min, b.max));
         near(1, UiState.fraction(15.5, b.min, b.max));
 
+        int[] calls = {0};
+        java.util.function.Function<String, String> look = k -> { calls[0]++; return k.toUpperCase(); };
+        RideModel.NameCache nc = new RideModel.NameCache();
+        eq("A", nc.get("a", look)); eq("A", nc.get("a", look)); eq(1, calls[0]);
+        eq("B", nc.get("b", look)); eq(2, calls[0]);
+        nc.clear();
+        eq("B", nc.get("b", look)); eq(3, calls[0]);
+        eq(true, nc.get(null, look) == null); eq(3, calls[0]);
+        eq(true, nc.get("b", look).equals("B")); eq(true, nc.get(null, look) == null);
+        eq(false, RideModel.changed("x", "x"));
+        eq(true, RideModel.changed("x", "y"));
+        eq(true, RideModel.changed(null, "y"));
+        eq(true, RideModel.changed("x", null));
+        eq(false, RideModel.changed(null, null));
+        eq(false, RideModel.changed(new StringBuilder("x"), "x"));
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 }

@@ -16,9 +16,36 @@ final class UiState {
     }
 
     static String status(boolean linked, boolean subscribed, boolean fresh) {
+        return status(linked, subscribed, fresh, false);
+    }
+
+    static String status(boolean linked, boolean subscribed, boolean fresh, boolean reconnecting) {
+        if (reconnecting) return "Reconnecting…";
         if (!linked) return "Disconnected";
         if (!subscribed) return "Connecting…";
         return fresh ? "Live" : "No data · 2 s";
+    }
+
+    static String lastConnected(long thenMs, long nowMs, java.util.TimeZone zone, Locale locale, boolean h24) {
+        if (thenMs <= 0) return null;
+        java.util.Calendar then = java.util.Calendar.getInstance(zone, locale);
+        then.setTimeInMillis(thenMs);
+        java.util.Calendar now = java.util.Calendar.getInstance(zone, locale);
+        now.setTimeInMillis(nowMs);
+        java.text.SimpleDateFormat tf = new java.text.SimpleDateFormat(h24 ? "HH:mm" : "h:mm a", locale);
+        tf.setTimeZone(zone);
+        String time = tf.format(new java.util.Date(thenMs));
+        if (sameDay(then, now)) return "Last connected today " + time;
+        now.add(java.util.Calendar.DAY_OF_YEAR, -1);
+        if (sameDay(then, now)) return "Last connected yesterday " + time;
+        java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("d MMM", locale);
+        df.setTimeZone(zone);
+        return "Last connected " + df.format(new java.util.Date(thenMs)) + " " + time;
+    }
+
+    private static boolean sameDay(java.util.Calendar a, java.util.Calendar b) {
+        return a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR)
+                && a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR);
     }
 
     static String value(String key, String reading) {

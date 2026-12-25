@@ -48,16 +48,29 @@ public class SessionCheck {
         return new byte[]{(byte) (tenths >> 24), (byte) (tenths >> 16), (byte) (tenths >> 8), (byte) tenths};
     }
 
+    /** One recorded Transport.connect call on the elapsed clock. */
+    static final class Call {
+        final String key;
+        final boolean background;
+        final long at;
+        final Object link;
+        Call(String key, boolean background, long at, Object link) { this.key = key; this.background = background; this.at = at; this.link = link; }
+    }
+
     static final class Transport implements Session.Transport {
         final List<Object> links = new ArrayList<Object>(), closed = new ArrayList<Object>();
+        final List<Call> calls = new ArrayList<Call>();
         final Map<Object, Object> cccds = new HashMap<Object, Object>();
+        final long[] clock;
         boolean fail, denied, missing, enableFails;
         int discovers, enables;
-        public Object connect(String key) {
+        Transport(long[] clock) { this.clock = clock; }
+        public Object connect(String key, boolean background) {
             if (denied) throw new SecurityException("denied");
             if (fail) return null;
             Object link = new Object();
             links.add(link);
+            calls.add(new Call(key, background, clock[0], link));
             cccds.put(link, new Object());
             return link;
         }
@@ -80,7 +93,7 @@ public class SessionCheck {
 
     static final class Rig {
         final long[] wall = {1_800_000_000_000L}, elapsed = {10_000};
-        final Transport transport = new Transport();
+        final Transport transport = new Transport(elapsed);
         final Host host = new Host();
         final List<List<String>> saves = new ArrayList<List<String>>();
         boolean saveFails, diskFails;
@@ -90,7 +103,11 @@ public class SessionCheck {
         Session.Disk disk;
         final Session s;
 
-        Rig() throws IOException {
+        Rig() throws IOException { this(new Recent(new ArrayList<String>()), true); }
+
+        /** reset=false keeps the process-wide manual-disconnect flag, as when the service is recreated. */
+        Rig(Recent recent, boolean reset) throws IOException {
+            if (reset) Session.resetManual();
             root = tmp();
             disk = (utc, gps, header, startup) -> {
                 if (diskFails) throw new IOException("full");
@@ -100,7 +117,7 @@ public class SessionCheck {
             s = new Session(() -> wall[0], () -> elapsed[0], transport,
                     keys -> { saves.add(keys); return !saveFails; },
                     (utc, gps, header, startup) -> disk.open(utc, gps, header, startup),
-                    io, Runnable::run, host, new Recent(new ArrayList<String>()));
+                    io, Runnable::run, host, recent);
             s.access(Dashboard.Access.READY, Arrays.asList(BIKE, OTHER));
         }
 
@@ -117,6 +134,37 @@ public class SessionCheck {
         }
 
         void feed(Object link, int id, byte[] data) { s.data(link, frame(id, data)); }
+
+        /** Completes connection, services and subscription on an already opened link. */
+        void succeed(Object link) {
+            s.connection(link, true, true, 0);
+            s.services(link, true, 0);
+            s.descriptor(link, transport.cccds.get(link), true, 0);
+        }
+
+        /** Ticks every 250 ms until elapsed reaches {@code until}; failing direct attempts at once when asked. */
+        void tickTo(long until, boolean failDirect) {
+            while (elapsed[0] < until) {
+                advance(Math.min(250, until - elapsed[0]));
+                int before = transport.calls.size();
+                s.tick();
+                if (failDirect) for (int i = before; i < transport.calls.size(); i++) {
+                    Call c = transport.calls.get(i);
+                    if (!c.background) s.connection(c.link, false, false, 133);
+                }
+            }
+        }
+
+        List<Call> callsSince(int from) { return transport.calls.subList(from, transport.calls.size()); }
+
+        /** Subscribes, then drops with a remote GATT disconnect; returns the drop time. */
+        long subscribeAndDrop(String key) {
+            Object link = subscribe(key);
+            feed(link, 1, engine(1200, 5, 191, 20));
+            advance(100);
+            s.connection(link, false, false, 8);
+            return elapsed[0];
+        }
     }
 
     static List<String> lines(File dir, String stream) throws IOException {
@@ -143,6 +191,21 @@ public class SessionCheck {
         notices();
         clocks();
         endToEnd();
+        autoConnect();
+        retrySchedule();
+        pendingReplaced();
+        retrySuccess();
+        tripContinuity();
+        tripInBackgroundWait();
+        dropLimit();
+        manualControl();
+        bluetoothOff();
+        permissionWhileReconnecting();
+        staleWhileReconnecting();
+        startWhileReconnecting();
+        armingStopDeletes();
+        gpsWithoutAccuracy();
+        gpsStale();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -160,7 +223,8 @@ public class SessionCheck {
         r.s.descriptor(link, r.transport.cccds.get(link), true, 0);
         ok(r.s.subscribed(), "subscribed after matching CCCD");
         eq(r.s.recent.keys(), Arrays.asList(BIKE));
-        eq(r.saves, Arrays.asList(Arrays.asList(BIKE)));
+        eq(r.saves, Arrays.asList(Arrays.asList(BIKE + "," + r.wall[0])));
+        eq(r.s.recent.when(BIKE), r.wall[0]);
         r.feed(link, 1, engine(1500, 20, 191, 64));
         eq(r.s.packets(), 1);
         eq(r.s.reading("RPM"), "1500");
@@ -249,9 +313,10 @@ public class SessionCheck {
     }
 
     static void accessLoss() throws Exception {
+        // Fatal access loss stops the link and ends the trip; Bluetooth off reconnects instead (bluetoothOff).
         String[][] cases = {
                 {"PERMISSION", "Nearby devices permission required."},
-                {"BLUETOOTH", "Bluetooth is off."},
+                {"PAIRING", "This bike is no longer paired. Pair it in Android to reconnect."},
                 {"READY", "This bike is no longer paired. Pair it in Android to reconnect."}};
         for (String[] c : cases) {
             Rig r = new Rig();
@@ -261,7 +326,7 @@ public class SessionCheck {
             Dashboard.Access a = Dashboard.Access.valueOf(c[0]);
             ok(r.s.access(a, a == Dashboard.Access.READY ? Arrays.asList(OTHER) : Collections.<String>emptyList()), "changed");
             eq(r.s.message(), c[1]);
-            ok(!r.s.recording() && r.transport.closed.contains(link), "stopped " + c[0]);
+            ok(!r.s.recording() && r.transport.closed.contains(link) && !r.s.reconnecting(), "stopped " + c[0]);
             File dir = r.s.lastTrip();
             ok(TripStore.metadata(dir).contains("\"reason\":" + TripStore.quote(c[1])), TripStore.metadata(dir));
             eq(r.s.access(), a);
@@ -282,16 +347,27 @@ public class SessionCheck {
         r.s.tick();
         ok(r.s.connecting(), "before deadline");
         r.advance(1);
+        Object first = r.transport.last();
         r.s.tick();
-        ok(!r.s.connecting(), "expired");
-        eq(r.s.message(), "Connection timed out. Check ignition and retry.");
-        // Subscribed but packet-free link expires; packets keep it alive.
+        ok(!r.s.linked() && r.transport.closed.contains(first), "expired attempt closed");
+        ok(r.s.reconnecting(), "a timed-out connect reconnects");
+        eq(r.s.message(), Session.RECONNECTING);
+        // A manual Disconnect while connecting cancels it for good.
+        Rig m = new Rig();
+        m.s.connect(BIKE);
+        m.s.disconnect("Disconnected. Reconnect when ready.");
+        m.tickTo(m.elapsed[0] + Session.CONNECT_MS * 2, false);
+        eq(m.transport.calls.size(), 1);
+        // Subscribed but packet-free link expires into reconnecting; packets keep it alive.
         Rig p = new Rig();
         Object link = p.subscribe(BIKE);
-        p.advance(Session.SILENT_MS);
+        p.advance(Session.SILENT_MS - 1);
         p.s.tick();
-        ok(!p.s.subscribed(), "packet-free expiry");
-        eq(p.s.message(), "No telemetry received. Check ignition and retry.");
+        ok(p.s.subscribed(), "before silence deadline");
+        p.advance(1);
+        p.s.tick();
+        ok(!p.s.subscribed() && p.s.reconnecting() && p.transport.closed.contains(link), "packet-free expiry reconnects");
+        eq(p.s.message(), Session.RECONNECTING);
         Rig q = new Rig();
         Object ql = q.subscribe(BIKE);
         q.feed(ql, 1, engine(0, 0, 191, 0));
@@ -316,7 +392,7 @@ public class SessionCheck {
         r.feed(link, 1, engine(1000, 3, 191, 10));
         r.feed(link, 0x7f3, new byte[]{1, 2});
         r.s.connection(link, true, false, 19);
-        eq(r.s.message(), "Disconnected · GATT 19");
+        eq(r.s.message(), Session.RECONNECTING);
         String[] rows = r.s.rollingRows();
         ok(rows != null && rows.length == 2 && rows[1].contains(",0x7f3,0x0102,"), "export after disconnect");
         ok(r.s.rollingRows() == null, "one export at a time");
@@ -409,7 +485,7 @@ public class SessionCheck {
         ok(!d.s.recording() && d.transport.links.isEmpty(), "no subscription without storage");
         eq(d.s.message(), "Cannot create trip storage. Free space and retry.");
         eq(d.host.idle, 1);
-        // Asynchronous arming: Stop while arming cancels and the late store is sealed.
+        // Asynchronous arming: Stop while arming cancels and the late store is deleted (#6).
         Rig a = new Rig();
         a.queueIo = true;
         a.s.startTrip(BIKE, false);
@@ -418,9 +494,9 @@ public class SessionCheck {
         a.drain();
         a.drain();
         ok(!a.s.recording() && a.transport.links.isEmpty(), "cancelled start never connects");
-        List<File> trips = TripStore.list(a.root);
-        eq(trips.size(), 1);
-        ok(!new File(trips.get(0), "active").exists(), "late store sealed");
+        eq(TripStore.list(a.root).size(), 0);
+        String[] left = a.root.list();
+        ok(left == null || left.length == 0, "no trip folder left " + Arrays.toString(left));
     }
 
     static void finishOnce() throws Exception {
@@ -431,11 +507,11 @@ public class SessionCheck {
         r.feed(link, 1, engine(1000, 3, 191, 10));
         ok(!r.s.stopTrip(gen + 1, "old"), "other generation stop ignored");
         ok(r.s.recording(), "still recording");
-        r.s.connection(link, false, false, 8);
-        ok(!r.s.recording(), "disconnect stops trip");
+        r.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(!r.s.recording(), "manual disconnect stops trip");
         File dir = r.s.lastTrip();
         String meta = TripStore.metadata(dir);
-        ok(meta.contains("\"reason\":\"Disconnected · GATT 8\""), meta);
+        ok(meta.contains("\"reason\":\"Disconnected. Reconnect when ready.\""), meta);
         ok(!r.s.stopTrip(gen, "again"), "repeated stop");
         r.s.disconnect("x");
         eq(TripStore.metadata(dir), meta);
@@ -601,6 +677,491 @@ public class SessionCheck {
         ok(Arrays.equals(b.toByteArray(), csv.toByteArray()), "zip ecu matches csv");
     }
 
+    static final String GONE = "AA:BB:CC:00:00:01"; // remembered but no longer paired
+
+    static Recent remembered(String... keys) { return new Recent(Arrays.asList(keys)); }
+
+    static void autoConnect() throws Exception {
+        Rig r = new Rig(remembered(GONE, BIKE), true);
+        eq(r.s.preferred(), BIKE);
+        ok(r.s.autoConnect(), "auto-connect to the most recent paired bike");
+        eq(r.transport.calls.size(), 1);
+        Call c = r.transport.calls.get(0);
+        ok(BIKE.equals(c.key) && !c.background, "direct connect");
+        ok(!r.s.autoConnect(), "already linked");
+        eq(r.transport.calls.size(), 1);
+        eq(r.s.preferred(), BIKE);
+        // Nothing remembered, or nothing remembered still paired.
+        Rig none = new Rig();
+        ok(none.s.preferred() == null && !none.s.autoConnect(), "nothing remembered");
+        Rig gone = new Rig(remembered(GONE), true);
+        ok(gone.s.preferred() == null && !gone.s.autoConnect(), "remembered bike not paired");
+        eq(none.transport.calls.size() + gone.transport.calls.size(), 0);
+        // Permission missing.
+        Rig perm = new Rig(remembered(BIKE), true);
+        perm.s.access(Dashboard.Access.PERMISSION, Collections.<String>emptyList());
+        ok(!perm.s.autoConnect() && perm.transport.calls.isEmpty(), "no permission");
+        // Manual Disconnect suppresses auto-connect in this process, across a recreated service.
+        Rig m = new Rig(remembered(BIKE), true);
+        m.subscribe(BIKE);
+        m.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(!m.s.autoConnect(), "after manual disconnect");
+        Rig again = new Rig(remembered(BIKE), false);
+        ok(!again.s.autoConnect() && again.transport.calls.isEmpty(), "recreated session keeps the manual flag");
+        ok(again.s.connect(BIKE), "Connect clears the flag");
+        Rig later = new Rig(remembered(BIKE), false);
+        ok(later.s.autoConnect(), "auto-connect allowed after Connect");
+        // Service teardown does not count as a manual disconnect.
+        Rig t = new Rig(remembered(BIKE), true);
+        t.subscribe(BIKE);
+        t.s.shutdown("Disconnected. Reconnect when ready.");
+        Rig after = new Rig(remembered(BIKE), false);
+        ok(after.s.autoConnect(), "shutdown leaves auto-connect on");
+        // Never while reconnecting.
+        Rig rc = new Rig(remembered(BIKE), true);
+        rc.subscribeAndDrop(BIKE);
+        int calls = rc.transport.calls.size();
+        ok(!rc.s.autoConnect() && rc.transport.calls.size() == calls, "not while reconnecting");
+    }
+
+    static void retrySchedule() throws Exception {
+        Rig r = new Rig();
+        long drop = r.subscribeAndDrop(BIKE);
+        ok(r.s.reconnecting() && !r.s.linked() && !r.s.subscribed(), "reconnecting after a remote drop");
+        eq(r.s.key(), BIKE);
+        eq(r.s.message(), Session.RECONNECTING);
+        eq(r.s.reading("RPM"), "—");
+        int from = r.transport.calls.size();
+        r.tickTo(drop + 8000 + 60_000 + 1000, true);
+        List<Call> calls = r.callsSince(from);
+        eq(calls.size(), 4);
+        for (int i = 0; i < 3; i++) {
+            ok(!calls.get(i).background && BIKE.equals(calls.get(i).key), "direct " + i);
+            ok(Math.abs(calls.get(i).at - (drop + Session.RETRY_MS[i])) <= 250, "attempt " + i + " at " + (calls.get(i).at - drop));
+        }
+        ok(calls.get(3).background && BIKE.equals(calls.get(3).key), "then one background connect");
+        ok(calls.get(3).at - drop <= 8000 + 250, "background right after the third failure " + (calls.get(3).at - drop));
+        ok(r.s.reconnecting() && r.s.backgroundWait(), "waiting in the background");
+        ok(!r.transport.closed.contains(calls.get(3).link), "background link stays open");
+        eq(r.s.message(), Session.RECONNECTING);
+    }
+
+    static void pendingReplaced() throws Exception {
+        Rig r = new Rig();
+        long drop = r.subscribeAndDrop(BIKE);
+        int from = r.transport.calls.size();
+        r.tickTo(drop + 8000 + Session.CONNECT_MS + 1000, false);
+        List<Call> calls = r.callsSince(from);
+        eq(calls.size(), 4);
+        for (int i = 0; i < 3; i++) ok(Math.abs(calls.get(i).at - (drop + Session.RETRY_MS[i])) <= 250, "start " + i);
+        ok(r.transport.closed.contains(calls.get(0).link) && r.transport.closed.contains(calls.get(1).link)
+                && r.transport.closed.contains(calls.get(2).link), "silent attempts closed");
+        ok(calls.get(3).background, "background after the third");
+        ok(Math.abs(calls.get(3).at - (drop + 8000 + Session.CONNECT_MS)) <= 250, "background at +8 s + CONNECT_MS: " + (calls.get(3).at - drop));
+        // A late callback from a replaced attempt is ignored.
+        r.s.connection(calls.get(0).link, true, true, 0);
+        ok(r.s.backgroundWait(), "replaced attempt ignored");
+    }
+
+    static void retrySuccess() throws Exception {
+        Rig r = new Rig();
+        long drop = r.subscribeAndDrop(BIKE);
+        int from = r.transport.calls.size();
+        r.tickTo(drop + 2000, true);
+        r.tickTo(drop + 4000, false);
+        eq(r.callsSince(from).size(), 2);
+        Object second = r.transport.last();
+        int saves = r.saves.size();
+        r.advance(300);
+        r.succeed(second);
+        ok(r.s.subscribed() && !r.s.reconnecting(), "resubscribed");
+        eq(r.s.message(), "Connected · waiting for data");
+        eq(r.saves.size(), saves + 1);
+        eq(r.saves.get(r.saves.size() - 1), Arrays.asList(BIKE + "," + r.wall[0]));
+        r.feed(second, 1, engine(1300, 6, 191, 20));
+        eq(r.s.reading("RPM"), "1300");
+        r.tickTo(drop + 70_000, false);
+        eq(r.callsSince(from).size(), 2);
+        ok(r.s.subscribed(), "still subscribed");
+        // A silent resubscribed link drops again into a fresh schedule.
+        Rig q = new Rig();
+        long d2 = q.subscribeAndDrop(BIKE);
+        q.tickTo(d2 + 2000, false);
+        Object l = q.transport.last();
+        q.succeed(l);
+        long sub = q.elapsed[0];
+        q.tickTo(sub + Session.SILENT_MS, false);
+        ok(q.s.reconnecting() && q.transport.closed.contains(l), "silent after resubscribe");
+    }
+
+    static void tripContinuity() throws Exception {
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        ok(r.s.startTrip(BIKE, false), "trip");
+        TripStore store = r.s.trip();
+        r.advance(100);
+        r.feed(link, 1, engine(1250, 6, 191, 20));
+        r.advance(400);
+        r.s.connection(link, false, false, 8);
+        long lostAt = r.s.duration();
+        ok(r.s.recording() && r.s.reconnecting(), "trip survives the drop");
+        r.tickTo(r.elapsed[0] + 2000, false);
+        Object next = r.transport.last();
+        ok(next != link, "retry link");
+        r.advance(1000);
+        r.succeed(next);
+        long restoredAt = r.s.duration();
+        ok(r.s.recording() && r.s.trip() == store && !r.s.reconnecting(), "same trip after resubscribe");
+        r.advance(14);
+        r.feed(next, 1, engine(1400, 7, 191, 20));
+        long rowAt = r.s.duration();
+        int gen = r.host.trip;
+        File dir = store.dir();
+        r.s.stopTrip(gen, "Stopped by user");
+        List<String> ecu = lines(dir, "ecu");
+        eq(ecu.size(), 2);
+        ok(ecu.get(1).startsWith(rowAt + "|"), "row after resubscribe in the same trip " + ecu);
+        List<String> ev = lines(dir, "events");
+        int lost = ev.indexOf(lostAt + "|" + lostAt + ",bt_lost,,\n"), restored = ev.indexOf(restoredAt + "|" + restoredAt + ",bt_restored,,\n");
+        ok(lost > 0 && restored > lost, ev.toString());
+        eq(r.host.idle, 1);
+        ok(TripStore.metadata(dir).contains("\"reason\":\"Stopped by user\""), TripStore.metadata(dir));
+        // A second drop in the same trip writes a second pair.
+        Rig t = new Rig();
+        Object tl = t.subscribe(BIKE);
+        t.s.startTrip(BIKE, false);
+        for (int i = 0; i < 2; i++) {
+            t.advance(100);
+            t.s.connection(tl, false, false, 8);
+            t.tickTo(t.elapsed[0] + 2000, false);
+            tl = t.transport.last();
+            t.succeed(tl);
+        }
+        File td = t.s.trip().dir();
+        t.s.stopTrip(t.host.trip, "Stopped by user");
+        String all = lines(td, "events").toString();
+        eq(all.split("bt_lost", -1).length - 1, 2);
+        eq(all.split("bt_restored", -1).length - 1, 2);
+    }
+
+    static void tripInBackgroundWait() throws Exception {
+        Rig r = new Rig();
+        long drop = r.subscribeAndDrop(BIKE);
+        r.tickTo(drop + 360_000, true);
+        ok(r.s.backgroundWait(), "background wait");
+        int calls = r.transport.calls.size();
+        ok(r.s.startTrip(BIKE, false), "start while waiting");
+        long origin = r.elapsed[0];
+        ok(r.s.recording(), "recording");
+        eq(r.transport.calls.size(), calls);
+        r.s.tick();
+        ok(r.s.recording(), "not ended on the next tick");
+        r.tickTo(origin + Session.DROP_LIMIT_MS - 1, false);
+        ok(r.s.recording(), "still recording 1 ms before its own limit");
+        r.tickTo(origin + Session.DROP_LIMIT_MS, false);
+        ok(!r.s.recording(), "ended at its own limit");
+        ok(TripStore.metadata(r.s.lastTrip()).contains("\"reason\":\"Disconnected\""), TripStore.metadata(r.s.lastTrip()));
+        ok(r.s.backgroundWait() && r.transport.calls.size() == calls, "background wait continues");
+    }
+
+    static void dropLimit() throws Exception {
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        r.s.startTrip(BIKE, false);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.advance(1000);
+        r.s.connection(link, false, false, 8);
+        long drop = r.elapsed[0];
+        r.tickTo(drop + Session.DROP_LIMIT_MS - 1, true);
+        ok(r.s.recording() && r.s.reconnecting(), "still recording at 299,999 ms");
+        Object bg = r.transport.last();
+        ok(r.s.backgroundWait(), "background open");
+        File dir = r.s.trip().dir();
+        r.tickTo(drop + Session.DROP_LIMIT_MS, true);
+        ok(!r.s.recording(), "ended at 300,000 ms");
+        String meta = TripStore.metadata(dir);
+        ok(meta.contains("\"reason\":\"Disconnected\"") && meta.contains("\"complete\":true"), meta);
+        eq(r.s.message(), "Disconnected");
+        ok(r.s.reconnecting() && r.s.backgroundWait() && !r.transport.closed.contains(bg), "reconnecting continues");
+        eq(r.host.idle, 1);
+        r.tickTo(r.elapsed[0] + 5000, true);
+        eq(r.s.message(), "Disconnected");
+        // The bike returning later resubscribes without a trip.
+        r.succeed(bg);
+        ok(r.s.subscribed() && !r.s.recording(), "resubscribed without a trip");
+        eq(TripStore.list(r.root).size(), 1);
+    }
+
+    static void manualControl() throws Exception {
+        // Disconnect during the background wait closes every link and stops all attempts.
+        Rig d = new Rig(remembered(BIKE), true);
+        long drop = d.subscribeAndDrop(BIKE);
+        d.tickTo(drop + 9000, true);
+        Object bg = d.transport.last();
+        ok(d.s.backgroundWait(), "bg");
+        d.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(d.transport.closed.contains(bg) && !d.s.reconnecting() && !d.s.linked(), "disconnect closes background");
+        int calls = d.transport.calls.size();
+        d.tickTo(d.elapsed[0] + 60_000, false);
+        eq(d.transport.calls.size(), calls);
+        ok(!d.s.autoConnect(), "manual");
+        // Disconnect during a pending direct attempt.
+        Rig p = new Rig();
+        long pd = p.subscribeAndDrop(BIKE);
+        p.tickTo(pd + 2000, false);
+        Object attempt = p.transport.last();
+        p.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(p.transport.closed.contains(attempt), "pending attempt closed");
+        calls = p.transport.calls.size();
+        p.tickTo(p.elapsed[0] + 60_000, false);
+        eq(p.transport.calls.size(), calls);
+        // Connect after Disconnect re-enables reconnecting.
+        Object fresh = p.subscribe(BIKE);
+        p.s.connection(fresh, false, false, 8);
+        ok(p.s.reconnecting(), "Connect re-enables reconnecting");
+        // Forget closes the background link and stops reconnecting to that bike.
+        Rig f = new Rig(remembered(BIKE), true);
+        long fd = f.subscribeAndDrop(BIKE);
+        f.tickTo(fd + 9000, true);
+        Object fbg = f.transport.last();
+        int saves = f.saves.size();
+        f.s.forget(BIKE);
+        ok(f.transport.closed.contains(fbg) && !f.s.reconnecting() && f.s.key() == null, "forget closes");
+        eq(f.s.message(), "Bike forgotten.");
+        eq(f.s.recent.keys(), Collections.emptyList());
+        eq(f.saves.size(), saves + 1);
+        eq(f.saves.get(saves), Collections.emptyList());
+        calls = f.transport.calls.size();
+        f.tickTo(f.elapsed[0] + 60_000, false);
+        ok(f.transport.calls.size() == calls && !f.s.autoConnect(), "no more attempts after forget");
+        // Forgetting another bike leaves the link alone.
+        Rig o = new Rig(remembered(OTHER), true);
+        Object ol = o.subscribe(BIKE);
+        o.s.forget(OTHER);
+        ok(o.s.subscribed() && !o.transport.closed.contains(ol), "other bike forgotten only");
+        eq(o.s.recent.keys(), Arrays.asList(BIKE));
+        // hide() without a trip closes the link without the manual flag.
+        Rig h = new Rig(remembered(BIKE), true);
+        long hd = h.subscribeAndDrop(BIKE);
+        h.tickTo(hd + 2000, false);
+        Object hl = h.transport.last();
+        h.s.hide();
+        ok(h.transport.closed.contains(hl) && !h.s.reconnecting() && !h.s.linked(), "hide closes");
+        eq(h.s.message(), "Disconnected. Reconnect when ready.");
+        calls = h.transport.calls.size();
+        h.tickTo(h.elapsed[0] + 30_000, false);
+        eq(h.transport.calls.size(), calls);
+        ok(h.s.autoConnect(), "hide keeps auto-connect allowed");
+        // hide() is a no-op while a trip records.
+        Rig b = new Rig();
+        Object bl = b.subscribe(BIKE);
+        b.s.startTrip(BIKE, false);
+        b.s.hide();
+        ok(b.s.recording() && b.s.subscribed() && !b.transport.closed.contains(bl), "hide ignored while recording");
+    }
+
+    static void bluetoothOff() throws Exception {
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.s.startTrip(BIKE, false);
+        int calls = r.transport.calls.size();
+        ok(r.s.access(Dashboard.Access.BLUETOOTH, Collections.<String>emptyList()), "changed");
+        long drop = r.elapsed[0];
+        ok(r.s.reconnecting() && r.s.recording() && r.transport.closed.contains(link), "Bluetooth off reconnects");
+        eq(r.s.key(), BIKE);
+        ok(!r.s.connect(BIKE), "no manual connect without Bluetooth");
+        r.tickTo(drop + 30_000, false);
+        eq(r.transport.calls.size(), calls);
+        r.s.access(Dashboard.Access.READY, Arrays.asList(BIKE, OTHER));
+        r.advance(250);
+        r.s.tick();
+        eq(r.transport.calls.size(), calls + 1);
+        ok(r.transport.last() != link && r.transport.calls.get(calls).background, "background reissued within one tick");
+        ok(r.s.recording(), "trip stays open");
+        // Bluetooth off during the background wait closes it; turning it on reissues it.
+        Object bg = r.transport.last();
+        r.s.access(Dashboard.Access.BLUETOOTH, Collections.<String>emptyList());
+        ok(r.transport.closed.contains(bg) && r.s.reconnecting(), "background closed while off");
+        r.tickTo(r.elapsed[0] + 5000, false);
+        eq(r.transport.calls.size(), calls + 1);
+        r.s.access(Dashboard.Access.READY, Arrays.asList(BIKE, OTHER));
+        r.advance(250);
+        r.s.tick();
+        ok(r.transport.calls.size() == calls + 2 && r.transport.calls.get(calls + 1).background, "reissued again");
+        r.succeed(r.transport.last());
+        ok(r.s.subscribed() && r.s.recording(), "back with the trip");
+        File dir = r.s.trip().dir();
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        String ev = lines(dir, "events").toString();
+        eq(ev.split("bt_lost", -1).length - 1, 1);
+        eq(ev.split("bt_restored", -1).length - 1, 1);
+        // Bluetooth back on shortly after the drop resumes the direct schedule.
+        Rig q = new Rig();
+        q.subscribe(BIKE);
+        q.s.access(Dashboard.Access.BLUETOOTH, Collections.<String>emptyList());
+        long qd = q.elapsed[0];
+        int qc = q.transport.calls.size();
+        q.tickTo(qd + 5000, false);
+        q.s.access(Dashboard.Access.READY, Arrays.asList(BIKE, OTHER));
+        q.advance(250);
+        q.s.tick();
+        eq(q.transport.calls.size(), qc + 1);
+        ok(!q.transport.calls.get(qc).background, "due direct attempt");
+    }
+
+    static void permissionWhileReconnecting() throws Exception {
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        r.s.startTrip(BIKE, false);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.s.connection(link, false, false, 8);
+        r.tickTo(r.elapsed[0] + 2000, false);
+        Object attempt = r.transport.last();
+        r.s.access(Dashboard.Access.PERMISSION, Collections.<String>emptyList());
+        eq(r.s.message(), "Nearby devices permission required.");
+        ok(!r.s.recording() && !r.s.reconnecting() && r.s.key() == null && r.transport.closed.contains(attempt), "stopped");
+        ok(TripStore.metadata(r.s.lastTrip()).contains("\"reason\":\"Nearby devices permission required.\""), "trip ended");
+        int calls = r.transport.calls.size();
+        r.s.access(Dashboard.Access.READY, Arrays.asList(BIKE, OTHER));
+        r.tickTo(r.elapsed[0] + 30_000, false);
+        eq(r.transport.calls.size(), calls);
+        // A SecurityException on a retry stops too.
+        Rig s = new Rig();
+        long d = s.subscribeAndDrop(BIKE);
+        s.transport.denied = true;
+        s.tickTo(d + 2000, false);
+        eq(s.s.message(), "Nearby devices permission required.");
+        ok(!s.s.reconnecting(), "security exception stops");
+        // The bike unpaired while reconnecting stops with the existing message.
+        Rig u = new Rig();
+        u.subscribeAndDrop(BIKE);
+        u.s.access(Dashboard.Access.READY, Arrays.asList(OTHER));
+        eq(u.s.message(), "This bike is no longer paired. Pair it in Android to reconnect.");
+        ok(!u.s.reconnecting(), "unpaired stops");
+    }
+
+    static void staleWhileReconnecting() throws Exception {
+        Rig r = new Rig();
+        Object old = r.subscribe(BIKE);
+        r.s.connection(old, false, false, 8);
+        long drop = r.elapsed[0];
+        r.tickTo(drop + 2000, false);
+        Object a1 = r.transport.last();
+        int discovers = r.transport.discovers;
+        r.s.connection(old, true, true, 0);
+        r.s.services(old, true, 0);
+        r.s.descriptor(old, r.transport.cccds.get(old), true, 0);
+        r.feed(old, 1, engine(900, 1, 1, 1));
+        ok(r.s.reconnecting() && r.transport.discovers == discovers && r.s.packets() == 0, "old link ignored");
+        r.tickTo(drop + 4000, false);
+        Object a2 = r.transport.last();
+        ok(a2 != a1 && r.transport.closed.contains(a1), "replaced");
+        int calls = r.transport.calls.size();
+        r.s.connection(a1, false, false, 133);
+        r.s.connection(a1, true, true, 0);
+        ok(r.s.linked() && r.transport.discovers == discovers && r.transport.calls.size() == calls, "closed attempt ignored");
+        r.succeed(a2);
+        ok(r.s.subscribed(), "current attempt subscribes");
+    }
+
+    static void startWhileReconnecting() throws Exception {
+        Rig r = new Rig();
+        long drop = r.subscribeAndDrop(BIKE);
+        r.tickTo(drop + 1000, false);
+        int calls = r.transport.calls.size();
+        ok(!r.s.startTrip(OTHER, false), "other bike refused while reconnecting");
+        ok(r.s.startTrip(BIKE, false), "start while reconnecting");
+        ok(r.s.recording() && r.s.reconnecting(), "attached");
+        eq(r.transport.calls.size(), calls);
+        ok(!r.s.message().startsWith("Disconnected before"), r.s.message());
+        r.tickTo(drop + 2000, false);
+        eq(r.transport.calls.size(), calls + 1);
+        r.succeed(r.transport.last());
+        Object l = r.transport.last();
+        r.advance(14);
+        r.feed(l, 1, engine(1500, 9, 191, 20));
+        File dir = r.s.trip().dir();
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        eq(lines(dir, "ecu").size(), 1);
+        // Arming that resolves after the link moved to another bike is still refused.
+        Rig a = new Rig();
+        a.queueIo = true;
+        a.subscribeAndDrop(BIKE);
+        a.s.startTrip(BIKE, false);
+        a.s.disconnect("Disconnected. Reconnect when ready.");
+        a.s.connect(OTHER);
+        a.drain();
+        ok(!a.s.recording(), "stale arming refused");
+    }
+
+    static void armingStopDeletes() throws Exception {
+        Rig a = new Rig();
+        a.queueIo = true;
+        Object link = a.subscribe(BIKE);
+        a.s.startTrip(BIKE, false);
+        a.s.stopTrip(a.s.tripGeneration(), "Stopped by user");
+        a.drain();
+        a.drain();
+        ok(!a.s.recording() && a.s.subscribed() && !a.transport.closed.contains(link), "stop while arming keeps the link");
+        eq(TripStore.list(a.root).size(), 0);
+    }
+
+    static void gpsWithoutAccuracy() throws Exception {
+        Rig r = new Rig();
+        r.subscribe(BIKE);
+        r.s.startTrip(BIKE, true);
+        int gen = r.host.trip;
+        r.advance(500);
+        ok(r.s.fix(gen, r.elapsed[0], r.wall[0], 1.3, 103.8, Double.NaN, null), "fix without accuracy");
+        long w1 = r.wall[0];
+        r.advance(500);
+        ok(r.s.fix(gen, r.elapsed[0], r.wall[0], 1.31, 103.81, Double.POSITIVE_INFINITY, 10.0), "infinite accuracy");
+        long w2 = r.wall[0];
+        r.advance(500);
+        ok(!r.s.fix(gen, r.elapsed[0], r.wall[0], 1.32, 103.82, -1, null), "negative accuracy rejected");
+        File dir = r.s.trip().dir();
+        r.s.stopTrip(gen, "Stopped by user");
+        List<String> g = lines(dir, "gps");
+        eq(g.size(), 2);
+        eq(g.get(0), "500|" + w1 + ",500,1.3,103.8,,\n");
+        eq(g.get(0).split(",", -1)[4], "");
+        eq(g.get(1), "1000|" + w2 + ",1000,1.31,103.81,,10.00\n");
+    }
+
+    static void gpsStale() throws Exception {
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.s.startTrip(BIKE, true);
+        int gen = r.host.trip;
+        r.advance(1000);
+        ok(r.s.fix(gen, r.elapsed[0], r.wall[0], 1.3, 103.8, 4, null), "fix");
+        long fixMs = 1000; // trip-relative time of the first fix
+        r.advance(1999);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.s.tick();
+        r.advance(1);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.s.tick();
+        r.advance(500);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.s.tick();
+        r.advance(500);
+        ok(r.s.fix(gen, r.elapsed[0], r.wall[0], 1.31, 103.81, 4, null), "new fix");
+        long again = r.s.duration();
+        r.s.tick();
+        File dir = r.s.trip().dir();
+        r.s.stopTrip(gen, "Stopped by user");
+        List<String> ev = lines(dir, "events");
+        List<String> gps = new ArrayList<String>();
+        for (String e : ev) if (e.contains(",gps_")) gps.add(e);
+        eq(gps, Arrays.asList(fixMs + "|" + fixMs + ",gps_available,,\n",
+                (fixMs + 2000) + "|" + (fixMs + 2000) + ",gps_unavailable,,\n",
+                again + "|" + again + ",gps_available,,\n"));
+    }
+
     static void gpsPolicy() throws Exception {
         Set<String> on = new HashSet<String>(Arrays.asList("gps", "network", "fused"));
         eq(Session.provider(true, true, on::contains), "gps");
@@ -677,7 +1238,8 @@ public class SessionCheck {
         for (boolean granted : new boolean[]{true, false}) {
             Session.PendingStart g = new Session.PendingStart();
             g.request(OTHER, t);
-            g.result(false, t + 50);
+            int[] grants = {granted ? 0 : -1}; // as Main.onRequestPermissionsResult receives them
+            g.result(grants.length == 0, t + 50);
             eq(g.take(true, true, t + 60), OTHER);
             ok(granted || g.take(true, true, t + 61) == null, "deny consumed once");
         }

@@ -13,7 +13,8 @@ import java.util.function.LongSupplier;
  */
 final class Session {
     interface Transport {
-        Object connect(String key);
+        /** Opens a GATT link; {@code background} asks Android to connect whenever the bike appears. */
+        Object connect(String key, boolean background);
         boolean discover(Object link);
         Object descriptor(Object link);
         boolean enable(Object link, Object cccd);
@@ -34,6 +35,21 @@ final class Session {
 
     static final long CONNECT_MS = 20000, SILENT_MS = 20000, FIX_FRESH_MS = 2000;
     static final String STORAGE_FAILED = "Storage failed or full. Recording stopped; saved rows are kept.";
+    /** Quick retries start this long after a drop; then one background connect waits for the bike. */
+    static final long[] RETRY_MS = {2000, 4000, 8000};
+    /** A recording trip ends this long after the link dropped (or after the trip started, if later). */
+    static final long DROP_LIMIT_MS = 300000;
+    static final String RECONNECTING = "Reconnecting…";
+    static final String DISCONNECTED = "Disconnected. Reconnect when ready.";
+
+    /**
+     * Set by a manual Disconnect and cleared only by Connect or a new process. Static so it survives the
+     * service and Session being recreated after the activity unbinds.
+     */
+    private static boolean manualOff;
+
+    /** SessionCheck only: clears the process-wide manual-disconnect flag. */
+    static void resetManual() { manualOff = false; }
 
     final Meter meter;
     final Recent recent;
@@ -51,6 +67,10 @@ final class Session {
     private boolean subscribed;
     private int packets;
     private long deadline;
+    // Reconnect state: dropAt >= 0 while a drop of `key` is being recovered; attempt counts direct retries.
+    private long dropAt = -1;
+    private int attempt;
+    private boolean background, tripLost;
     private String[] exporting;
 
     // Trip state. tripGeneration identifies one Start; stale callbacks carry an older value.
@@ -104,6 +124,17 @@ final class Session {
     long duration() { return store == null ? 0 : Math.max(0, elapsed.getAsLong() - origin); }
     long saved() { return store == null ? 0 : store.saved(); }
     boolean tripGps() { return tripGps; }
+    /** A drop is being recovered: the bike is kept, not subscribed, retries or a background wait run. */
+    boolean reconnecting() { return key != null && !subscribed && dropAt >= 0; }
+    /** The background (Android autoConnect) link is open. */
+    boolean backgroundWait() { return background && link != null; }
+
+    /** The bike to connect to: the current one, else the most recent remembered bike still paired. */
+    String preferred() {
+        if (key != null) return key;
+        for (String k : recent.keys()) if (paired.contains(k)) return k;
+        return null;
+    }
 
     String reading(String field) {
         return Dashboard.reading(subscribed, meter.fresh(field, elapsed.getAsLong()));
@@ -123,23 +154,43 @@ final class Session {
         access = next;
         paired.clear();
         paired.addAll(now);
-        if (link != null && !paired.contains(key)) {
-            stop(access == Dashboard.Access.PERMISSION ? "Nearby devices permission required."
-                    : access == Dashboard.Access.BLUETOOTH ? "Bluetooth is off."
-                    : "This bike is no longer paired. Pair it in Android to reconnect.");
-            return true;
+        if (key != null) {
+            if (access == Dashboard.Access.PERMISSION) {
+                stop("Nearby devices permission required.");
+                return true;
+            }
+            if (access == Dashboard.Access.BLUETOOTH) {
+                // Bluetooth off is a drop: the link dies, the trip stays, attempts resume when it returns.
+                if (link != null || dropAt < 0) {
+                    drop("Bluetooth is off.");
+                    return true;
+                }
+            } else if (!paired.contains(key)) {
+                stop("This bike is no longer paired. Pair it in Android to reconnect.");
+                return true;
+            }
         }
         if (changed) host.changed();
         return changed;
     }
 
+    /** Auto-connect on open: the preferred bike, unless linked, reconnecting or manually disconnected. */
+    boolean autoConnect() {
+        if (manualOff || access != Dashboard.Access.READY || link != null || reconnecting()) return false;
+        String k = preferred();
+        return k != null && connect(k) && link != null;
+    }
+
+    /** User or start-driven Connect: clears the manual flag and any reconnect state, then connects. */
     boolean connect(String k) {
         if (k == null || access != Dashboard.Access.READY || !paired.contains(k)) return false;
-        if (k.equals(key)) return true;
+        if (k.equals(key) && dropAt < 0) { manualOff = false; return true; }
         if (busy() && !k.equals(tripKey)) {
             note("Stop the trip before switching bikes.");
             return false;
         }
+        manualOff = false;
+        cancelReconnect();
         closeLink();
         meter.rows.clear();
         meter.dropped = 0;
@@ -147,7 +198,7 @@ final class Session {
         message = "Connecting…";
         key = k;
         try {
-            link = transport.connect(k);
+            link = transport.connect(k, false);
         } catch (SecurityException e) {
             stop("Nearby devices permission required.");
             return false;
@@ -161,12 +212,37 @@ final class Session {
         return true;
     }
 
-    void disconnect(String reason) { stop(reason); }
+    /** Manual Disconnect: no auto-connect or reconnect until Connect or a new process. */
+    void disconnect(String reason) {
+        manualOff = true;
+        stop(reason);
+    }
+
+    /** Service teardown: stops everything without counting as a manual Disconnect. */
+    void shutdown(String reason) { stop(reason); }
+
+    /** The activity left the screen without a trip: stop connecting, but keep auto-connect allowed. */
+    void hide() {
+        if (busy()) return;
+        cancelReconnect();
+        closeLink();
+        message = DISCONNECTED;
+        host.changed();
+    }
+
+    /** Forgets a remembered bike; forgetting the current one stops the link and any reconnecting. */
+    void forget(String k) {
+        recent.forget(k);
+        boolean saved = history.save(recent.lines());
+        if (k != null && k.equals(key)) stop("Bike forgotten.");
+        else if (!saved) note("Could not save remembered devices. Try again.");
+        else host.changed();
+    }
 
     void connection(Object g, boolean success, boolean connected, int code) {
         if (!Dashboard.current(link, g)) return;
         if (!success || !connected) {
-            stop("Disconnected · GATT " + code);
+            drop("Disconnected · GATT " + code);
             return;
         }
         try {
@@ -199,10 +275,19 @@ final class Session {
         }
         pending = null;
         subscribed = true;
-        deadline = elapsed.getAsLong() + SILENT_MS;
+        long now = elapsed.getAsLong();
+        if (dropAt >= 0) packets = 0;
+        cancelReconnect();
+        if (tripLost && store != null) {
+            long ms = Math.max(0, now - origin);
+            analysis.tick(ms);
+            offer("events", ms, ms + ",bt_restored,,\n");
+        }
+        tripLost = false;
+        deadline = now + SILENT_MS;
         message = "Connected · waiting for data";
-        recent.subscription(key, true);
-        if (!history.save(recent.keys())) message = "Could not save remembered devices. Try again.";
+        recent.subscription(key, true, wall.getAsLong());
+        if (!history.save(recent.lines())) message = "Could not save remembered devices. Try again.";
         host.changed();
     }
 
@@ -219,19 +304,115 @@ final class Session {
     /** Periodic check on the elapsed clock: connection and silence deadlines, gaps and storage health. */
     void tick() {
         long now = elapsed.getAsLong();
-        if (link != null && !subscribed && now >= deadline) stop("Connection timed out. Check ignition and retry.");
-        else if (subscribed && packets == 0 && now >= deadline) stop("No telemetry received. Check ignition and retry.");
+        if (reconnecting()) retry(now);
+        else if (link != null && !subscribed && now >= deadline) drop("Connection timed out. Check ignition and retry.");
+        else if (subscribed && packets == 0 && now >= deadline) drop("No telemetry received. Check ignition and retry.");
+        if (store != null && dropAt >= 0 && now - Math.max(dropAt, origin) >= DROP_LIMIT_MS) {
+            endTrip("Disconnected", true); // reconnecting continues without a trip
+            host.changed();
+        }
         if (store != null) {
             if (store.failed()) storageFailed();
             else analysis.tick(now - origin);
         }
+        if (store != null && tripGps && gpsBlocked == null && gpsOff == null && gpsAvailable
+                && lastFix >= 0 && now - lastFix >= FIX_FRESH_MS) {
+            gpsAvailable = false;
+            analysis.gpsAvailable(Math.max(0, now - origin), false);
+            host.changed();
+        }
+    }
+
+    /**
+     * One reconnect step: retry i starts at dropAt + RETRY_MS[i]; a silent attempt is closed at the next
+     * start (the last one after CONNECT_MS); then one background connect stays open. Attempts whose slot
+     * already passed (Bluetooth was off) are skipped. Nothing starts while access is not READY.
+     */
+    private void retry(long now) {
+        if (access != Dashboard.Access.READY) return;
+        if (link != null && !background && now >= deadline) closeAttempt();
+        if (link != null) return;
+        while (attempt < RETRY_MS.length && now >= slotEnd(attempt)) attempt++;
+        if (attempt < RETRY_MS.length) {
+            if (now >= dropAt + RETRY_MS[attempt]) open(false, now);
+        } else {
+            open(true, now);
+        }
+    }
+
+    private long slotEnd(int i) {
+        return i + 1 < RETRY_MS.length ? dropAt + RETRY_MS[i + 1] : dropAt + RETRY_MS[i] + CONNECT_MS;
+    }
+
+    private void open(boolean bg, long now) {
+        Object l;
+        try {
+            l = transport.connect(key, bg);
+        } catch (SecurityException e) {
+            stop("Nearby devices permission required.");
+            return;
+        }
+        if (l == null) {
+            stop("Connection unavailable. Check ignition and retry.");
+            return;
+        }
+        link = l;
+        background = bg;
+        if (!bg) {
+            attempt++;
+            deadline = attempt < RETRY_MS.length ? Math.min(now + CONNECT_MS, dropAt + RETRY_MS[attempt]) : now + CONNECT_MS;
+        }
+        host.changed();
+    }
+
+    /**
+     * A drop GearLink did not cause (GATT disconnect, timeout, silence, Bluetooth off): keep the bike and
+     * the trip, and reconnect. After a manual Disconnect it stops as before.
+     */
+    private void drop(String reason) {
+        if (manualOff || key == null) {
+            stop(reason);
+            return;
+        }
+        closeAttempt();
+        meter.clearLive();
+        if (dropAt < 0) {
+            long now = elapsed.getAsLong();
+            dropAt = now;
+            attempt = 0;
+            message = RECONNECTING;
+            if (store != null) {
+                long ms = Math.max(0, now - origin);
+                analysis.tick(ms); // keep a due signal_gap ahead of bt_lost
+                tripLost = true;
+                offer("events", ms, ms + ",bt_lost,,\n");
+            }
+        }
+        host.changed();
     }
 
     private void stop(String reason) {
         endTrip(reason, true); // finalize before clearLive drops the latest snapshot
+        cancelReconnect();
         closeLink();
         message = reason;
         host.changed();
+    }
+
+    private void cancelReconnect() {
+        dropAt = -1;
+        attempt = 0;
+        background = false;
+    }
+
+    /** Closes the current link object but keeps the bike, for the next attempt. */
+    private void closeAttempt() {
+        Object old = link;
+        link = null;
+        pending = null;
+        subscribed = false;
+        background = false;
+        if (old != null) try { transport.close(old); } catch (SecurityException ignored) { }
     }
 
     private void closeLink() {
@@ -261,12 +442,12 @@ final class Session {
     /** Visible Start: arms storage first, then attaches to the existing link or connects. */
     boolean startTrip(String k, boolean gps) {
         if (busy() || k == null || access != Dashboard.Access.READY || !paired.contains(k)) return false;
-        if (link != null && !k.equals(key)) {
+        if (key != null && !k.equals(key)) {
             note("Disconnect the other bike before starting a trip.");
             return false;
         }
         final int gen = ++tripGeneration;
-        final boolean attach = link != null;
+        final boolean attach = key != null; // linked, connecting or reconnecting to this bike
         final long utc = wall.getAsLong();
         final String startup = attach ? meter.info() : "";
         arming = true;
@@ -285,7 +466,13 @@ final class Session {
 
     private void armed(int gen, TripStore s, boolean attach, String k, boolean gps) {
         if (gen != tripGeneration || !arming) {
-            if (s != null) seal(s, 0, "Stopped before recording started", false, null);
+            // Stopped while arming: remove the empty trip instead of leaving a sealed 0-row folder.
+            if (s != null) io.execute(() -> {
+                try {
+                    s.finish(0, "Stopped before recording started", false, null);
+                    TripStore.delete(s.dir());
+                } catch (IOException | RuntimeException ignored) { }
+            });
             return;
         }
         arming = false;
@@ -295,7 +482,7 @@ final class Session {
             host.changed();
             return;
         }
-        if (attach && (link == null || !k.equals(key))) {
+        if (attach && !k.equals(key)) {
             seal(s, 0, "Disconnected before the trip started", false, null);
             message = "Disconnected before the trip started.";
             host.idle(message);
@@ -309,6 +496,7 @@ final class Session {
         lastFix = -1;
         gpsBlocked = gpsOff = null;
         gpsAvailable = approximate = false;
+        tripLost = false;
         firstIds.clear();
         first = attach ? null : new Meter(() -> firstWall, () -> firstElapsed);
         offer("events", 0, "0,start,,\n");
@@ -411,14 +599,16 @@ final class Session {
     boolean fix(int gen, long fixElapsedMs, long utc, double lat, double lon, double accuracyM, Double speedKmh) {
         if (gen != tripGeneration || store == null || !tripGps || gpsBlocked != null) return false;
         long ms = fixElapsedMs - origin;
-        if (ms < 0 || !analysis.fix(ms, lat, lon, accuracyM, speedKmh)) return false;
+        // Android may report no horizontal accuracy (NaN): keep the fix and leave accuracy_m empty.
+        boolean known = !Double.isNaN(accuracyM) && !Double.isInfinite(accuracyM);
+        if (ms < 0 || !analysis.fix(ms, lat, lon, known ? accuracyM : 0, speedKmh)) return false;
         if (!gpsAvailable) {
             gpsAvailable = true;
             gpsOff = null;
             analysis.gpsAvailable(ms, true);
         }
         lastFix = fixElapsedMs;
-        offer("gps", ms, utc + "," + ms + "," + plain(lat) + "," + plain(lon) + "," + plain(accuracyM) + ","
+        offer("gps", ms, utc + "," + ms + "," + plain(lat) + "," + plain(lon) + "," + (known ? plain(accuracyM) : "") + ","
                 + (speedKmh == null ? "" : String.format(Locale.ROOT, "%.2f", speedKmh)) + "\n");
         return true;
     }

@@ -34,4 +34,24 @@ final class Dashboard {
         int separator = field.indexOf(": ");
         return separator < 0 ? field : field.substring(separator + 2);
     }
+
+    static final class Devices {
+        final String current;
+        final java.util.List<String> remembered, others;
+        Devices(String current, java.util.List<String> remembered, java.util.List<String> others) {
+            this.current = current; this.remembered = remembered; this.others = others;
+        }
+    }
+
+    static Devices devices(String active, java.util.List<String> recent, java.util.Collection<String> paired) {
+        java.util.List<String> r = recent == null ? new java.util.ArrayList<String>() : new java.util.ArrayList<String>(recent);
+        String current = active != null ? active : (r.isEmpty() ? null : r.get(0));
+        java.util.List<String> remembered = new java.util.ArrayList<String>(r);
+        if (current != null) remembered.removeIf(k -> k.equals(current));
+        java.util.TreeSet<String> o = new java.util.TreeSet<String>();
+        if (paired != null) o.addAll(paired);
+        o.removeAll(r);
+        if (current != null) o.remove(current);
+        return new Devices(current, remembered, new java.util.ArrayList<String>(o));
+    }
 }

@@ -1,12 +1,12 @@
 package local.gearlink;
 
-import java.util.Locale;
+import java.util.*;
 
 public class DashboardCheck {
     public static void main(String[] args) {
         long start = System.nanoTime();
         Runnable[] checks = { DashboardCheck::actions, DashboardCheck::callbacks,
-                DashboardCheck::recovery, DashboardCheck::readings };
+                DashboardCheck::recovery, DashboardCheck::readings, DashboardCheck::devices };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
@@ -47,5 +47,19 @@ public class DashboardCheck {
         assert Dashboard.reading(true, "Battery: 0.00 V").equals("0.00 V");
         assert Dashboard.reading(true, "—").equals("—");
         assert Dashboard.reading(false, "RPM: 0").equals("—");
+    }
+
+    private static void devices() {
+        List<String> recent = new ArrayList<>(Arrays.asList("b", "a"));
+        List<String> paired = new ArrayList<>(Arrays.asList("z", "a", "c", "m"));
+        Dashboard.Devices d = Dashboard.devices("m", recent, paired);
+        assert d.current.equals("m") && d.remembered.equals(Arrays.asList("b", "a"));
+        assert d.others.equals(Arrays.asList("c", "z"));
+        d = Dashboard.devices(null, recent, paired);
+        assert d.current.equals("b") && d.remembered.equals(Arrays.asList("a"));
+        assert d.others.equals(Arrays.asList("c", "m", "z"));
+        d = Dashboard.devices(null, null, null);
+        assert d.current == null && d.remembered.isEmpty() && d.others.isEmpty();
+        assert recent.equals(Arrays.asList("b", "a")) && paired.size() == 4 && paired.get(0).equals("z");
     }
 }

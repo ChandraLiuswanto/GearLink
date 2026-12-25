@@ -139,10 +139,19 @@ class Meter {
     }
 
     String info() {
-        StringBuilder out = new StringBuilder("Experimental bike information\n");
+        return "Experimental bike information\n" + bikeInfo() + records();
+    }
+
+    String bikeInfo() {
+        StringBuilder out = new StringBuilder();
         for (BikeField field : bikeFields.values()) {
             appendInfo(out, field.id, snapshots.get(field.id), field.label + ": " + MISSING);
         }
+        return out.toString();
+    }
+
+    String records() {
+        StringBuilder out = new StringBuilder();
         for (Map.Entry<Integer, Snapshot> entry : snapshots.entrySet()) {
             if (!bikeFields.containsKey(entry.getKey())) appendInfo(out, entry.getKey(), entry.getValue(), MISSING);
         }

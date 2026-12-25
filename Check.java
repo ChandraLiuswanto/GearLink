@@ -10,7 +10,7 @@ public class Check {
         long start = System.nanoTime();
         Runnable[] checks = { Check::parser, Check::freshness, Check::scalarInfo,
                 Check::identifiers, Check::researchInfo, Check::latestRecords,
-                Check::rollover, Check::connectionReset, Check::sinkRows };
+                Check::rollover, Check::connectionReset, Check::sinkRows, Check::infoSplit };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
@@ -214,5 +214,15 @@ public class Check {
         assert m.rows.toString().equals(export);
         assert m.feed(frame) == 1;
         assert m.info().contains("RPM: 1;") && !m.info().contains("ABCD");
+    }
+
+    private static void infoSplit() {
+        Meter m = new Meter();
+        m.record(0xf190, "SYNTHETIC00000001".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        m.record(0xf197, new byte[]{0x00, 0x12, 0x34, 0x56});
+        m.record(0xabcd, new byte[]{1, 2});
+        assert m.info().equals("Experimental bike information\n" + m.bikeInfo() + m.records());
+        assert m.bikeInfo().contains("F190 · VIN:") && !m.bikeInfo().contains("ABCD");
+        assert m.records().contains("ABCD") && !m.records().contains("F190");
     }
 }

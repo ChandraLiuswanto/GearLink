@@ -464,5 +464,65 @@ final class Session {
     /** Location.getElapsedRealtimeNanos() on the same clock as SystemClock.elapsedRealtime(). */
     static long elapsedMs(long nanos) { return nanos / 1000000L; }
 
+    /**
+     * A visible Start waiting on Android's permission prompt. The result arrives while the activity is
+     * paused, so the trip starts on the next resume with a bound service, once, within a short window.
+     * Denial still starts: notifications and location are optional. Times use the elapsed clock.
+     */
+    static final class PendingStart {
+        static final long WINDOW_MS = 60000;
+        private String key;
+        private long requested, delivered = -1;
+
+        void request(String bike, long now) {
+            key = bike;
+            requested = now;
+            delivered = -1;
+        }
+
+        /** Permission result; interrupted means Android returned no grants, so the user made no choice. */
+        void result(boolean interrupted, long now) {
+            if (key == null) return;
+            if (interrupted || now - requested >= WINDOW_MS || now < requested) clear();
+            else delivered = now;
+        }
+
+        boolean waiting() { return key != null; }
+
+        /** Returns the bike to start exactly once when visible and bound; otherwise keeps waiting or expires. */
+        String take(boolean resumed, boolean bound, long now) {
+            if (key == null) return null;
+            if (now - requested >= WINDOW_MS || now < requested) { clear(); return null; }
+            if (delivered < 0 || !resumed || !bound) return null;
+            String bike = key;
+            clear();
+            return bike;
+        }
+
+        void clear() {
+            key = null;
+            delivered = -1;
+        }
+
+        String save() { return key == null ? "" : key + "|" + requested + "|" + delivered; }
+
+        static PendingStart restore(String saved) {
+            PendingStart p = new PendingStart();
+            if (saved == null) return p;
+            String[] parts = saved.split("\\|", -1);
+            if (parts.length != 3 || parts[0].isEmpty()) return p;
+            try {
+                long at = Long.parseLong(parts[1]), done = Long.parseLong(parts[2]);
+                if (done != -1 && done < at) return p;
+                p.key = parts[0];
+                p.requested = at;
+                p.delivered = done;
+            } catch (NumberFormatException e) {
+                return p;
+            }
+            return p;
+        }
+    }
+
     private static String plain(double v) { return BigDecimal.valueOf(v).toPlainString(); }
 }

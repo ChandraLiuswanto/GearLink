@@ -43,8 +43,9 @@ public class Main extends Activity {
     private Session session;
     private boolean resumed, motionPlayed, showInfo, showLive, permissionDenied, exporting;
     private int tab = 1, infoFrames;
-    private String notice, pendingStart, exportPath, reviewPath, tripsStamp;
+    private String notice, exportPath, reviewPath, tripsStamp;
     private boolean exportZip;
+    private Session.PendingStart pendingStart = new Session.PendingStart();
     private List<TripScreen.Saved> trips;
     private TripScreen review;
     private LinearLayout page, nav, root;
@@ -75,6 +76,7 @@ public class Main extends Activity {
             reviewPath = null;
             loadTrips();
             render();
+            startPending();
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
@@ -91,6 +93,7 @@ public class Main extends Activity {
             exportZip = state.getBoolean("exportZip");
             reviewPath = state.getString("reviewPath");
             showLive = state.getBoolean("showLive");
+            pendingStart = Session.PendingStart.restore(state.getString("pendingStart"));
         }
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -120,6 +123,7 @@ public class Main extends Activity {
         out.putBoolean("exportZip", exportZip);
         out.putString("reviewPath", review == null ? null : review.dir.getPath());
         out.putBoolean("showLive", showLive);
+        out.putString("pendingStart", pendingStart.save());
     }
 
     @Override protected void onStart() {
@@ -131,6 +135,7 @@ public class Main extends Activity {
         super.onResume();
         resumed = true;
         if (service != null) service.updateAccess();
+        startPending();
         refresh.run();
         playSweep();
     }
@@ -197,9 +202,10 @@ public class Main extends Activity {
             if (service != null) service.updateAccess();
             render();
         } else if (request == START_PERMISSIONS) {
-            String key = pendingStart;
-            pendingStart = null;
-            if (key != null && resumed && service != null) begin(key);
+            // Delivered while paused; the trip starts on resume, whether or not the optional permissions were granted.
+            pendingStart.result(grants.length == 0, android.os.SystemClock.elapsedRealtime());
+            if (!pendingStart.waiting() && grants.length == 0) notice = "Start was interrupted. Tap Start trip again.";
+            startPending();
         }
     }
 
@@ -227,9 +233,14 @@ public class Main extends Activity {
         }
         if (ask.isEmpty()) begin(key);
         else {
-            pendingStart = key;
+            pendingStart.request(key, android.os.SystemClock.elapsedRealtime());
             requestPermissions(ask.toArray(new String[0]), START_PERMISSIONS);
         }
+    }
+
+    private void startPending() {
+        String key = pendingStart.take(resumed, service != null, android.os.SystemClock.elapsedRealtime());
+        if (key != null) begin(key);
     }
 
     private void begin(String key) {

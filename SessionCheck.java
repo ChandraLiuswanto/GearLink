@@ -139,6 +139,7 @@ public class SessionCheck {
         storageFailure();
         gps();
         gpsPolicy();
+        pendingStart();
         clocks();
         endToEnd();
         for (File t : temps) wipe(t);
@@ -633,5 +634,90 @@ public class SessionCheck {
         eq(ev.split("gps_unavailable", -1).length - 1, 1);
         eq(ev.split("gps_available", -1).length - 1, 2);
         eq(lines(dir, "gps").size(), 2);
+    }
+
+    static void pendingStart() {
+        long t = 50_000;
+        // Android delivers the permission result while paused; Start waits for resume instead of being lost.
+        Session.PendingStart p = new Session.PendingStart();
+        p.request(BIKE, t);
+        ok(p.waiting(), "waiting for result");
+        ok(p.take(true, true, t + 10) == null, "no start before the result");
+        p.result(false, t + 100);
+        ok(p.take(false, true, t + 100) == null, "paused result defers");
+        eq(p.take(true, true, t + 300), BIKE);
+        ok(p.take(true, true, t + 301) == null, "consumed once");
+        ok(!p.waiting(), "cleared");
+
+        // Grant and deny both start: notifications and location are optional.
+        for (boolean granted : new boolean[]{true, false}) {
+            Session.PendingStart g = new Session.PendingStart();
+            g.request(OTHER, t);
+            g.result(false, t + 50);
+            eq(g.take(true, true, t + 60), OTHER);
+            ok(granted || g.take(true, true, t + 61) == null, "deny consumed once");
+        }
+
+        // Repeated resume after consumption never restarts.
+        Session.PendingStart r = new Session.PendingStart();
+        r.request(BIKE, t);
+        r.result(false, t);
+        eq(r.take(true, true, t + 1), BIKE);
+        for (int i = 0; i < 3; i++) ok(r.take(true, true, t + 2 + i) == null, "repeated resume");
+
+        // Late binder: resumed before the service is bound, starts once binding completes.
+        Session.PendingStart b = new Session.PendingStart();
+        b.request(BIKE, t);
+        b.result(false, t + 10);
+        ok(b.take(true, false, t + 20) == null, "waits for binder");
+        eq(b.take(true, true, t + 900), BIKE);
+
+        // Bounded: a result or resume long after the tap does not start a trip.
+        Session.PendingStart late = new Session.PendingStart();
+        late.request(BIKE, t);
+        late.result(false, t + Session.PendingStart.WINDOW_MS + 1);
+        ok(late.take(true, true, t + Session.PendingStart.WINDOW_MS + 2) == null, "expired after result");
+        ok(!late.waiting(), "expired cleared");
+        Session.PendingStart slow = new Session.PendingStart();
+        slow.request(BIKE, t);
+        slow.result(false, t + 10);
+        ok(slow.take(true, true, t + Session.PendingStart.WINDOW_MS) == null, "resume past the window");
+
+        // Interrupted dialog (empty grants) cancels instead of starting.
+        Session.PendingStart i = new Session.PendingStart();
+        i.request(BIKE, t);
+        i.result(true, t + 10);
+        ok(i.take(true, true, t + 20) == null && !i.waiting(), "interrupted request cancelled");
+
+        // Result without a request (e.g. stray delivery) does nothing.
+        Session.PendingStart none = new Session.PendingStart();
+        none.result(false, t);
+        ok(none.take(true, true, t) == null, "no request");
+
+        // Recreation: saved state restores the same pending start on the same elapsed clock.
+        Session.PendingStart before = new Session.PendingStart();
+        before.request(BIKE, t);
+        String saved = before.save();
+        Session.PendingStart after = Session.PendingStart.restore(saved);
+        ok(after.waiting(), "restored");
+        after.result(false, t + 40);
+        ok(after.take(false, false, t + 41) == null, "restored waits for resume and binder");
+        eq(after.take(true, true, t + 50), BIKE);
+        Session.PendingStart delivered = new Session.PendingStart();
+        delivered.request(BIKE, t);
+        delivered.result(false, t + 5);
+        eq(Session.PendingStart.restore(delivered.save()).take(true, true, t + 6), BIKE);
+        ok(Session.PendingStart.restore(new Session.PendingStart().save()).take(true, true, t) == null, "empty save");
+        for (String bad : new String[]{null, "", "x", "1|2", "AA|nope|1", "AA|5|2"})
+            ok(Session.PendingStart.restore(bad).take(true, true, t) == null, "corrupt state ignored " + bad);
+        // A restored request older than the window is dropped.
+        ok(Session.PendingStart.restore(saved).take(true, true, t + Session.PendingStart.WINDOW_MS + 5) == null, "stale restore");
+        // A new tap replaces an earlier pending request.
+        Session.PendingStart twice = new Session.PendingStart();
+        twice.request(BIKE, t);
+        twice.request(OTHER, t + 5);
+        twice.result(false, t + 6);
+        eq(twice.take(true, true, t + 7), OTHER);
+        ok(twice.take(true, true, t + 8) == null, "only one start");
     }
 }

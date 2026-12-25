@@ -1,6 +1,6 @@
 # GearLink v0.5 — Full app redesign
 
-**Status:** Approved (since 2026-12-25 15:35 WIB)
+**Status:** Done (since 2026-12-25 16:19 WIB)
 
 ## Purpose
 
@@ -105,3 +105,4 @@ The exact component class split, whether the gauges are one custom `View` with a
 - 2026-12-25 15:34 WIB: Revised: Opus and Sonnet workers only, no Astra, SoL or Lucif
 - 2026-12-25 15:34 WIB: Waiting approval
 - 2026-12-25 15:35 WIB: Approved
+- 2026-12-25 16:19 WIB: Done

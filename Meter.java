@@ -54,6 +54,11 @@ class Meter {
         }
     }
 
+    interface Sink {
+        void row(long wallMs, long elapsedMs, int id, byte[] data, String csv);
+    }
+
+    Sink sink;
     private final LongSupplier wallClock, elapsedClock;
 
     Meter() {
@@ -117,7 +122,11 @@ class Meter {
         String decoded = field == null ? (fields.isEmpty() ? MISSING : fields) : field.fields(data);
         snapshots.put(id, new Snapshot(wallMs, raw, decoded));
         if(rows.size()==10000){rows.removeFirst();dropped++;}
-        rows.add(wallMs+",0x"+Integer.toHexString(id)+","+raw+","+fields+"\n");return rpm;
+        String csv = wallMs + ",0x" + Integer.toHexString(id) + "," + raw + "," + fields + "\n";
+        rows.add(csv);
+        Sink listener = sink;
+        if (listener != null) listener.row(wallMs, elapsedMs, id, data.clone(), csv);
+        return rpm;
     }
 
     String fresh(String key, long now) {

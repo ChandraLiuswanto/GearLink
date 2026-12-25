@@ -1,6 +1,8 @@
 package local.gearlink;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 public class Check {
@@ -8,7 +10,7 @@ public class Check {
         long start = System.nanoTime();
         Runnable[] checks = { Check::parser, Check::freshness, Check::scalarInfo,
                 Check::identifiers, Check::researchInfo, Check::latestRecords,
-                Check::rollover, Check::connectionReset };
+                Check::rollover, Check::connectionReset, Check::sinkRows };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
@@ -156,6 +158,44 @@ public class Check {
         assert m.rows.size() == 10000 && m.dropped == 1;
         assert m.rows.getFirst().endsWith(",0xabcd,0x00,\n");
         assert m.info().contains("F1A2 · Ignition count: 1");
+    }
+
+    private static void sinkRows() {
+        long[] w = {1000}, e = {10};
+        Meter m = new Meter(() -> w[0], () -> e[0]);
+        List<String> received = new ArrayList<>();
+        m.sink = (wallMs, elapsedMs, id, data, csv) -> {
+            assert wallMs == w[0] && elapsedMs == e[0];
+            assert csv.equals(m.rows.getLast()) && csv.endsWith("\n");
+            assert csv.startsWith(wallMs + ",0x" + Integer.toHexString(id) + "," + Meter.hex(data) + ",");
+            received.add(csv);
+            data[0] = 0x11;
+        };
+
+        byte[] frame = rpmFrame(0, 0);
+        m.feed(Arrays.copyOf(frame, 20));
+        assert received.isEmpty();
+        m.feed(Arrays.copyOfRange(frame, 20, frame.length));
+        assert received.size() == 1 && received.get(0).contains(",RPM: 0;");
+        frame[39]++;
+        m.feed(frame);
+        assert received.size() == 1;
+
+        byte[] unknown = {85, 1, 18, 52, 1, 5, 0, 0};
+        for (int i = 0; i < 7; i++) unknown[7] -= unknown[i];
+        ++w[0]; ++e[0];
+        m.feed(unknown);
+        assert received.size() == 2 && received.get(1).equals("1001,0x1234,0x05,\n");
+        assert m.info().contains("1234 · —\nReceived (unix ms): 1001\nRaw: 0x05\n");
+
+        byte[] original = {0x55};
+        for (int i = 0; i < 9999; i++) {
+            ++w[0]; ++e[0];
+            m.record(0xabcd, original);
+        }
+        assert original[0] == 0x55;
+        assert received.size() == 10001 && m.rows.size() == 10000 && m.dropped == 1;
+        assert new ArrayList<>(m.rows).equals(received.subList(1, received.size()));
     }
 
     private static void connectionReset() {

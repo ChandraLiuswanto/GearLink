@@ -110,6 +110,7 @@ final class DataTab {
         packetsText.setText("Packets " + s.packets() + " · Dropped " + s.meter.dropped
                 + ". Oldest rows are replaced when full.");
         if (exportButton != null) exportButton.setEnabled(rows > 0 && !host.exporting() && !s.busy());
+        if (exportButton != null) exportButton.setAlpha(exportButton.isEnabled() ? 1f : .5f);
         if (bikeText != null && bikeFrames != s.meter.frames) {
             bikeFrames = s.meter.frames;
             bikeText.setText(s.meter.bikeInfo());

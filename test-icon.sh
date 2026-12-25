@@ -34,9 +34,17 @@ check() {
 contains() { grep -Eq -- "$2" <<< "$1"; }
 xml() { aapt2 dump xmltree --file "$1" "$apk"; }
 
-check 'version is 3 / 0.3' contains "$badging" "^package: name='local.gearlink' versionCode='3' versionName='0\.3' "
+check 'version is 4 / 0.4' contains "$badging" "^package: name='local.gearlink' versionCode='4' versionName='0\.4' "
 check 'API 31 minimum' contains "$badging" "^sdkVersion:'31'$"
-check 'only BLUETOOTH_CONNECT is declared' test "$permissions" = $'package: local.gearlink\nuses-permission: name=\'android.permission.BLUETOOTH_CONNECT\''
+expected_permissions=$'ACCESS_COARSE_LOCATION\nACCESS_FINE_LOCATION\nBLUETOOTH_CONNECT\nFOREGROUND_SERVICE\nFOREGROUND_SERVICE_CONNECTED_DEVICE\nFOREGROUND_SERVICE_LOCATION\nPOST_NOTIFICATIONS'
+actual_permissions=$(sed -n "s/^uses-permission: name='android\.permission\.\(.*\)'$/\1/p" <<< "$permissions" | sort)
+check 'exact permission set is declared' test "$actual_permissions" = "$expected_permissions"
+check 'target SDK 35' contains "$badging" "^targetSdkVersion:'35'$"
+check 'recorder service is declared' contains "$manifest" 'E: service'
+service=$(awk '/E: service/{f=1} f' <<< "$manifest")
+check 'service name' contains "$service" ':name\(0x[[:xdigit:]]+\)=".*RecorderService"'
+check 'service not exported' contains "$service" ':exported\(0x[[:xdigit:]]+\)=false$'
+check 'service type connectedDevice|location' contains "$service" ':foregroundServiceType\(0x[[:xdigit:]]+\)=0x0*18$'
 check 'backup disabled' contains "$manifest" ':allowBackup\(0x[[:xdigit:]]+\)=false$'
 check 'launcher uses the adaptive icon' contains "$badging" "^application: .* icon='res/mipmap-anydpi-v26/gearlink\.xml'$"
 icon=$(xml res/mipmap-anydpi-v26/gearlink.xml)

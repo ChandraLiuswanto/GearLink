@@ -84,7 +84,7 @@ final class RideTab {
         Session s = host.session();
         if (s == null) return null;
         String key = s.key() != null ? s.key() : s.preferred();
-        return names.get(key, k -> host.bikeName());
+        return names.get(key == null ? "" : key, k -> host.bikeName()); // "": Main falls back to the most recent bike
     }
 
     /** Everything that changes the page structure rather than a value; a change triggers a rerender. */

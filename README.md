@@ -1,22 +1,33 @@
 # GearLink
 
-Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear Ultima Hybrid. Pair in Android first, then choose the bike in GearLink. Once GearLink successfully subscribes to a bike’s notifications, Dashboard offers Reconnect for that bike on later launches. GearLink does not scan or connect automatically, has no internet access and never sends commands to the bike; its only Bluetooth write enables notifications.
+Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear Ultima Hybrid. Pair in Android first, then choose the bike in GearLink. Once GearLink successfully subscribes to a bike’s notifications, Ride offers Connect for that bike on later launches. GearLink does not scan or connect automatically, has no internet access and never sends commands to the bike; its only Bluetooth write enables notifications.
 
 Test while parked. RPM was observed on one bike; other readings are experimental and may not match your model.
 
+## Screens
+
+The bottom bar has four tabs.
+
+- Ride shows the connection, the main and second gauges and up to eight reading tiles. Values older than two seconds, missing values or a disconnected bike show `—`; a fresh zero shows 0. Gauge ranges are display ranges only, never warnings or limits.
+- Trips starts and stops a recording, holds the Phone GPS choice and lists saved trips for review.
+- Data shows every live reading, the 10,000-row live buffer with its CSV export, Bike Info and the received records.
+- Devices lists the current, remembered and other Android-paired devices, with Connect, Disconnect and Forget.
+
+Tap Customize dashboard on Ride to edit it in place: choose a style (Halo, Horizon, Focus or Twin), tap a gauge or tile to replace it, and add, move or remove tiles. Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records without affecting the recording.
+
 ## Recording a trip
 
-Open Capture while parked, choose whether to save phone GPS, then tap Start trip. GearLink remembers the GPS choice on this phone and shows it before every start. GPS is off until you turn it on.
+Open Trips while parked, choose whether to save phone GPS, then tap Start trip. GearLink remembers the GPS choice on this phone and shows it before every start. GPS is off until you turn it on.
 
 A recording service owns the Bluetooth connection. If the bike is already connected, the trip attaches to that connection and saves the current Bike Info snapshot with its original receipt times; earlier rows are not added to the trip. Otherwise GearLink prepares storage first, then connects and subscribes. Every valid ECU record is saved, including unknown IDs, with no 10,000-row limit. Recording continues with the screen locked, while you use other apps and when RPM is zero.
 
-Android shows a notification with Stop while a trip records. It contains no identifiers or coordinates. If notifications are denied, open GearLink and tap Stop recording in Capture.
+Android shows a notification with Stop while a trip records. It contains no identifiers or coordinates. If notifications are denied, open GearLink and tap Stop recording in Trips.
 
 A trip ends when you tap Stop, when the bike disconnects, when Nearby devices permission or Bluetooth is lost, or when storage fails or is full. GearLink then finalizes the trip once and shows the reason. It never restarts a trip by itself, switches bikes mid-trip or merges separate trips. If the app is killed, the saved rows are kept and the trip appears as Interrupted the next time GearLink starts.
 
 Rows are written off the main thread and committed to disk at least once per second. If the writer falls behind or a write fails, recording stops and the trip is marked incomplete rather than silently dropping rows.
 
-The live buffer from v0.3 still works without a trip: open Live records in Capture to view readings and Bike Info, or stop and export the latest 10,000 rows.
+The live buffer from v0.3 still works without a trip: open Data to view readings and Bike Info, or stop and export the latest 10,000 rows.
 
 ## Permissions
 
@@ -39,7 +50,7 @@ After a trip stops, export it through Android’s file picker. Export CSV writes
 
 CSV can contain the bike’s full VIN and other identifiers. The ZIP is not encrypted and can also reveal your route. GearLink never shares files automatically. Keep exports and screenshots private.
 
-Trips, the full VIN, coordinates, the GPS choice and remembered device keys stay in private app storage excluded from backup. Trips are kept until you confirm Delete; GearLink never deletes or overwrites an older trip to free space. Forget removes a device shortcut without changing Android pairing.
+Trips, the full VIN, coordinates, the GPS choice, the dashboard layout and remembered device keys stay in private app storage excluded from backup. Trips are kept until you confirm Delete; GearLink never deletes or overwrites an older trip to free space. Forget removes a device shortcut without changing Android pairing.
 
 ## Build
 
@@ -49,16 +60,24 @@ Run `bash build.sh` on Linux with JDK 17, Android SDK platform android-37.0, Bui
 
 Do these while parked with the engine safe to run. Never reproduce a road fault to test GearLink.
 
-- Check the launcher icon under the available icon masks. Launch with Android animations enabled, then disabled: the launch screen stays black behind the mark, and the needle sweeps only when animations are enabled.
-- Increase Android font size. Check that tab labels and controls are readable, all three tabs open, and the screen scrolls without hiding actions.
-- While parked, connect and switch through Dashboard, Capture and Devices. Check that live records still arrive, a fresh zero stays visible, and stale or disconnected Dashboard readings show `—`.
+- Check the launcher icon under the available icon masks. Launch with Android animations enabled, then disabled: the launch screen stays black behind the mark and the first screen shows live values or `—` without a sweep.
+- Increase Android font size. Check that tab labels and controls are readable, all four tabs open, and the screen scrolls without hiding actions.
+- While parked, connect and switch through Ride, Trips, Data and Devices. Check that live records still arrive, a fresh zero stays visible, and stale or disconnected Ride readings show `—`.
 - Start a trip with GPS off from a disconnected state, then another while already connected. Lock the screen for at least two minutes, switch to other apps, rotate the screen and return. Saved rows should keep increasing.
-- Stop from the notification. Start again and stop from Capture. Deny notifications once and check that Capture explains how to stop.
+- Stop from the notification. Start again and stop from Trips. Deny notifications once and check that Trips explains how to stop.
 - Turn GPS on, allow precise location, and check that fixes appear. Repeat with approximate only and with location denied: ECU recording must continue and the GPS label must say what happened. Turn device location off mid-trip and back on.
 - Switch the ignition off during a parked trip and check that the trip ends with a disconnect reason.
 - Force-stop GearLink during a parked trip, reopen it, and check that the trip appears as Interrupted and opens for review.
 - Review a trip: move the cursor, open events, toggle the Ultima estimate, view startup and latest Bike Info. Export CSV and ZIP after accepting the warnings, cancel one export, and delete a test trip. Do not share the files.
-- Reboot. Check that GearLink does not connect automatically and Reconnect selects the last successful bike. Disconnect, forget the shortcut and confirm the bike is still paired in Android.
+- Reboot. Check that GearLink does not connect automatically and Connect on Ride selects the last successful bike. Disconnect, forget the shortcut and confirm the bike is still paired in Android.
 - Check recovery with Bluetooth off, Nearby devices denied, and the remembered bike unpaired. Each case should offer an Android action to restore access or pairing.
+
+## v0.5 device checks (not yet performed)
+
+- Open each tab at 1080×2400, at the default and at the largest Android font size; nothing is clipped and every action stays reachable.
+- With TalkBack on, check that gauges, tiles and trip charts read their label, value and unit.
+- Customize the dashboard while a trip records; the recording continues and the layout is kept after restarting the app.
+- Back from trip review returns to the trip list; Back in customize mode leaves customize mode before leaving the app.
+- With Remove animations on, nothing moves and the recording dot does not blink.
 
 Protocol reference: [OpenYConnect v0.11](https://github.com/maxcodl/OpenYConnect/tree/v0.11). GearLink is independent of Yamaha.

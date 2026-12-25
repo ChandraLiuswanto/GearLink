@@ -49,7 +49,8 @@ public class RecorderService extends Service {
     private final Map<String, BluetoothDevice> paired = new LinkedHashMap<>();
     private final List<Runnable> listeners = new ArrayList<>();
     private BluetoothAdapter adapter;
-    private AtomicFile history, gpsFile;
+    private AtomicFile history, gpsFile, dashFile;
+    private DashConfig dash = DashConfig.defaults();
     private LocationManager locations;
     private LocationListener gpsListener;
     private String gpsProvider;
@@ -83,6 +84,7 @@ public class RecorderService extends Service {
         root = new File(getNoBackupFilesDir(), "trips");
         history = new AtomicFile(new File(getNoBackupFilesDir(), "recent-devices"));
         gpsFile = new AtomicFile(new File(getNoBackupFilesDir(), "gps-choice"));
+        dashFile = new AtomicFile(new File(getNoBackupFilesDir(), "dashboard"));
         adapter = getSystemService(BluetoothManager.class).getAdapter();
         locations = getSystemService(LocationManager.class);
         String note = null;
@@ -90,6 +92,10 @@ public class RecorderService extends Service {
         try { for (String line : read(history)) if (BluetoothAdapter.checkBluetoothAddress(line)) keys.add(line); }
         catch (IOException e) { note = "Could not read remembered devices."; }
         try { gpsChoice = read(gpsFile).contains("on"); } catch (IOException ignored) { gpsChoice = false; }
+        try {
+            List<String> lines = read(dashFile);
+            dash = lines.isEmpty() ? DashConfig.defaults() : DashConfig.parse(String.join("\n", lines));
+        } catch (IOException ignored) { dash = DashConfig.defaults(); }
         session = new Session(System::currentTimeMillis, SystemClock::elapsedRealtime, transport, this::saveHistory,
                 (utc, gps, header, startup) -> TripStore.open(root, utc, gps, header, startup),
                 IO, ui::post, host, new Recent(keys));
@@ -142,6 +148,16 @@ public class RecorderService extends Service {
     }
 
     /** Visible Start only. Returns an error message, or null when the trip is arming. */
+    DashConfig dash() { return dash; }
+
+    void dash(DashConfig config) {
+        if (config == null) return;
+        dash = config;
+        AtomicFile file = dashFile;
+        String text = config.save();
+        IO.execute(() -> { try { write(file, text); } catch (IOException e) { ui.post(() -> session.note("Could not save the dashboard layout.")); } });
+    }
+
     String beginTrip(String key, boolean gps) {
         if (session.busy()) return null;
         boolean location = gps && (granted(FINE) || granted(COARSE));

@@ -1,8 +1,7 @@
 package local.gearlink;
 
-import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.NotificationManager;
 import android.bluetooth.BluetoothDevice;
 import android.content.ComponentName;
@@ -10,58 +9,60 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.RectF;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.Gravity;
-import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.widget.*;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.concurrent.Executor;
 
-public class Main extends Activity {
-    static final int BG = 0xff0b1117, PANEL = 0xff141f29, BUTTON = 0xff192630,
-            MINT = 0xff64f5cf, GOLD = 0xffffd889, STOP = 0xffffaba4, WHITE = 0xfff4f8fa, MUTED = 0xffadc1cf;
+/** The shell: lifecycle, bottom navigation, permissions, sheets, exports and every tab's Host. */
+public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripScreen.Host, DataTab.Host, DevicesTab.Host {
     private static final String NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
     private static final int ROLLING = 5, TRIP_CSV = 11, TRIP_ZIP = 12, PERMISSIONS = 1, START_PERMISSIONS = 2;
+    private static final int[] ICONS = { Components.ICON_RIDE, Components.ICON_TRIPS, Components.ICON_DATA, Components.ICON_DEVICES };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<Dialog> dialogs = new ArrayList<>();
+    private Components components;
     private RecorderService service;
     private Session session;
-    private boolean resumed, motionPlayed, showInfo, showLive, permissionDenied, exporting;
-    private int tab = 1, infoFrames;
+    private boolean resumed, permissionDenied, exporting, exportZip, restoreCustomize;
+    private UiState.Tab tab = UiState.Tab.RIDE;
     private String notice, exportPath, reviewPath, tripsStamp;
-    private boolean exportZip;
     private Session.PendingStart pendingStart = new Session.PendingStart();
     private List<TripScreen.Saved> trips;
     private TripScreen review;
+    private RideTab rideTab;
+    private TripsTab tripsTab;
+    private DataTab dataTab;
+    private DevicesTab devicesTab;
     private LinearLayout page, nav, root;
     private ScrollView scroll;
-    private TextView rpm, speed, battery, captureState, rows, info, sensors, dashboardStatus, tripTime, tripRows, tripGps;
-    private ProgressBar capacity;
-    private Button exportButton;
-    private Dial dial;
-    private ValueAnimator sweep;
     private String[] exportRows;
+    private Object backCallback;
+    private boolean backRegistered;
     private final Runnable changed = this::onSessionChanged;
 
     private final Runnable refresh = new Runnable() {
         public void run() {
             if (!resumed) return;
-            updateReadings();
+            refreshTab();
             ui.postDelayed(this, 250);
         }
     };
@@ -72,8 +73,16 @@ public class Main extends Activity {
             session = service.session;
             service.listen(changed);
             service.updateAccess();
+            if (rideTab == null) {
+                rideTab = new RideTab(Main.this);
+                tripsTab = new TripsTab(Main.this);
+                dataTab = new DataTab(Main.this);
+                devicesTab = new DevicesTab(Main.this);
+            }
             if (reviewPath != null && review == null && new File(reviewPath).isDirectory()) review = new TripScreen(Main.this, new File(reviewPath));
             reviewPath = null;
+            if (restoreCustomize && review == null && tab == UiState.Tab.RIDE) rideTab.customizing(true);
+            restoreCustomize = false;
             loadTrips();
             render();
             startPending();
@@ -87,42 +96,47 @@ public class Main extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        components = new Components(this);
         if (state != null) {
-            tab = state.getInt("tab", 1);
+            tab = UiState.Tab.restore(state.getInt("tab5", 0));
+            restoreCustomize = state.getBoolean("customize");
+            notice = state.getString("notice");
             exportPath = state.getString("exportPath");
             exportZip = state.getBoolean("exportZip");
             reviewPath = state.getString("reviewPath");
-            showLive = state.getBoolean("showLive");
             pendingStart = Session.PendingStart.restore(state.getString("pendingStart"));
         }
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        root = column();
-        root.setBackgroundColor(BG);
+        getWindow().getDecorView().setBackgroundColor(Palette.BG);
+        getWindow().setStatusBarColor(Palette.BG);
+        getWindow().setNavigationBarColor(Palette.NAV);
+        root = components.column();
+        root.setBackgroundColor(Palette.BG);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            root.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            root.setPadding(safe.left, safe.top, safe.right, 0);
+            nav.setPadding(components.dp(8), components.dp(4), components.dp(8), components.dp(4) + safe.bottom);
             return WindowInsets.CONSUMED;
         });
-        TextView brand = label(root, "GearLink", 23, MINT);
-        brand.setPadding(dp(20), dp(12), dp(20), dp(8));
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        nav = new LinearLayout(this);
-        nav.setPadding(dp(10), dp(4), dp(10), dp(8));
-        root.addView(nav);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        nav = components.row();
+        nav.setBackgroundColor(Palette.NAV);
+        nav.setPadding(components.dp(8), components.dp(4), components.dp(8), components.dp(4));
+        root.addView(nav, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= 33) backCallback = (OnBackInvokedCallback) this::handleBack;
         render();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putInt("tab", tab);
+        out.putInt("tab5", tab.ordinal());
+        out.putBoolean("customize", rideTab != null ? rideTab.customizing() : restoreCustomize);
+        out.putString("notice", notice);
         out.putString("exportPath", exportPath);
         out.putBoolean("exportZip", exportZip);
-        out.putString("reviewPath", review == null ? null : review.dir.getPath());
-        out.putBoolean("showLive", showLive);
+        out.putString("reviewPath", review != null ? review.dir.getPath() : reviewPath);
         out.putString("pendingStart", pendingStart.save());
     }
 
@@ -136,14 +150,16 @@ public class Main extends Activity {
         resumed = true;
         if (service != null) service.updateAccess();
         startPending();
-        refresh.run();
-        playSweep();
+        String n = pendingStart.takeNotice();
+        if (n != null) notice = n;
+        render();
+        ui.removeCallbacks(refresh);
+        ui.postDelayed(refresh, 250);
     }
 
     @Override protected void onPause() {
         resumed = false;
         ui.removeCallbacks(refresh);
-        cancelSweep();
         super.onPause();
     }
 
@@ -159,7 +175,9 @@ public class Main extends Activity {
 
     @Override protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
-        cancelSweep();
+        for (Dialog d : dialogs) if (d.isShowing()) d.dismiss();
+        dialogs.clear();
+        setBackCallback(false);
         super.onDestroy();
     }
 
@@ -178,11 +196,44 @@ public class Main extends Activity {
         render();
     }
 
+    private void show(Dialog d) {
+        dialogs.removeIf(x -> !x.isShowing());
+        dialogs.add(d);
+        d.show();
+    }
+
+    // ---- back ----
+
+    private boolean handleBack() {
+        if (review != null) {
+            closeTrip();
+            return true;
+        }
+        return tab == UiState.Tab.RIDE && rideTab != null && rideTab.back();
+    }
+
+    private boolean wantsBack() {
+        return review != null || (tab == UiState.Tab.RIDE && rideTab != null && rideTab.customizing());
+    }
+
+    private void setBackCallback(boolean on) {
+        if (Build.VERSION.SDK_INT < 33 || backCallback == null || on == backRegistered) return;
+        OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
+        if (on) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, (OnBackInvokedCallback) backCallback);
+        else d.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+        backRegistered = on;
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (!handleBack()) super.onBackPressed();
+    }
+
     // ---- access ----
 
-    private Dashboard.Access access() { return session == null ? Dashboard.Access.READY : session.access(); }
+    @Override public Dashboard.Access access() { return session == null ? Dashboard.Access.READY : session.access(); }
 
-    private void recover(Dashboard.Access reason) {
+    @Override public void recover(Dashboard.Access reason) {
         if (reason == Dashboard.Access.PERMISSION) {
             if (!permissionDenied || shouldShowRequestPermissionRationale(RecorderService.BLUETOOTH)) {
                 requestPermissions(new String[]{RecorderService.BLUETOOTH}, PERMISSIONS);
@@ -203,18 +254,113 @@ public class Main extends Activity {
             render();
         } else if (request == START_PERMISSIONS) {
             // Delivered while paused; the trip starts on resume, whether or not the optional permissions were granted.
-            pendingStart.result(grants.length == 0, android.os.SystemClock.elapsedRealtime());
-            if (!pendingStart.waiting() && grants.length == 0) notice = "Start was interrupted. Tap Start trip again.";
+            // An interrupted prompt leaves its notice in pendingStart, read by onResume through takeNotice().
+            pendingStart.result(grants.length == 0, SystemClock.elapsedRealtime());
             startPending();
         }
     }
 
     private boolean granted(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
 
+    // ---- shared host ----
+
+    @Override public Components ui() { return components; }
+    @Override public Session session() { return session; }
+    @Override public String notice() { return notice; }
+    @Override public boolean exporting() { return exporting || exportRows != null; }
+    @Override public void rerender() { render(); }
+    @Override public Executor files() { return RecorderService.FILES; }
+
+    @Override public void open(UiState.Tab next) {
+        if (rideTab != null && rideTab.customizing()) rideTab.customizing(false);
+        tab = next;
+        review = null;
+        render(0);
+    }
+
+    // ---- ride and devices ----
+
+    @Override public String bikeName() {
+        if (session == null) return null;
+        String key = session.key() != null ? session.key() : mostRecent();
+        return key == null ? null : name(key);
+    }
+
+    @Override public boolean hasSaved() { return mostRecent() != null; }
+
+    @Override public DashConfig dash() { return service == null ? DashConfig.defaults() : service.dash(); }
+
+    @Override public void dash(DashConfig config) {
+        if (service != null) service.dash(config);
+        render();
+    }
+
+    @Override public void connect() {
+        String saved = mostRecent();
+        if (saved == null || session == null || !session.paired(saved)) open(UiState.Tab.DEVICES);
+        else connect(saved);
+    }
+
+    @Override public void connect(String key) {
+        if (session == null) return;
+        if (!session.paired(key)) {
+            recover(access() != Dashboard.Access.READY ? access() : Dashboard.Access.PAIRING);
+            return;
+        }
+        if (!session.connect(key)) render();
+    }
+
+    @Override public void disconnect() {
+        if (session == null) return;
+        if (!session.busy()) {
+            session.disconnect("Disconnected. Reconnect when ready.");
+            return;
+        }
+        show(components.confirm("Disconnect and end the trip?",
+                "The recording stops and is saved with the reason “Disconnected by user”.", "Disconnect",
+                Components.Kind.DESTRUCTIVE, () -> {
+                    if (session != null) session.disconnect("Disconnected by user");
+                }));
+    }
+
+    @Override public void confirmForget(String key) {
+        show(components.confirm("Forget " + name(key) + "?", "Forget removes the shortcut, not Android pairing.", "Forget",
+                Components.Kind.DESTRUCTIVE, () -> {
+                    if (service == null) return;
+                    service.forget(key);
+                    render();
+                }));
+    }
+
+    @Override public String lastConnected(String key) { return null; }
+
+    private String mostRecent() {
+        List<String> keys = session == null ? Collections.<String>emptyList() : session.recent.keys();
+        return keys.isEmpty() ? null : keys.get(0);
+    }
+
+    @Override public String name(String key) {
+        BluetoothDevice bike = service == null ? null : service.paired().get(key);
+        String title = bike == null ? "Remembered bike" : "Paired device";
+        if (bike != null) try {
+            String resolved = bike.getName();
+            if (resolved != null && !resolved.trim().isEmpty()) title = resolved;
+        } catch (SecurityException ignored) {
+            // The access check will show recovery if permission was revoked.
+        }
+        return title + " · " + key.substring(key.length() - 5);
+    }
+
     // ---- trips ----
 
-    private void startOrStop() {
-        if (session == null) return;
+    @Override public boolean gpsChoice() { return service != null && service.gpsChoice(); }
+    @Override public void gpsChoice(boolean on) { if (service != null) service.gpsChoice(on); }
+    @Override public boolean notificationsAllowed() { return getSystemService(NotificationManager.class).areNotificationsEnabled(); }
+    @Override public boolean canStart() { return session != null && session.subscribed(); }
+    @Override public List<TripScreen.Saved> trips() { return trips; }
+
+    @Override public void startOrStop() {
+        if (session == null || service == null) return;
         if (session.busy()) {
             session.stopTrip(session.tripGeneration(), "Stopped by user");
             return;
@@ -222,7 +368,7 @@ public class Main extends Activity {
         String key = session.key() != null ? session.key() : mostRecent();
         if (key == null || !session.paired(key)) {
             notice = "Choose a paired bike before starting a trip.";
-            changeTab(2);
+            open(UiState.Tab.DEVICES);
             return;
         }
         List<String> ask = new ArrayList<>();
@@ -233,13 +379,13 @@ public class Main extends Activity {
         }
         if (ask.isEmpty()) begin(key);
         else {
-            pendingStart.request(key, android.os.SystemClock.elapsedRealtime());
+            pendingStart.request(key, SystemClock.elapsedRealtime());
             requestPermissions(ask.toArray(new String[0]), START_PERMISSIONS);
         }
     }
 
     private void startPending() {
-        String key = pendingStart.take(resumed, service != null, android.os.SystemClock.elapsedRealtime());
+        String key = pendingStart.take(resumed, service != null, SystemClock.elapsedRealtime());
         if (key != null) begin(key);
     }
 
@@ -258,30 +404,33 @@ public class Main extends Activity {
             ui.post(() -> {
                 if (isDestroyed()) return;
                 trips = found;
-                if (review == null && tab == 1) render();
+                if (review == null && tab == UiState.Tab.TRIPS) render();
             });
         });
     }
 
-    void openTrip(TripScreen.Saved trip) {
+    @Override public void openTrip(TripScreen.Saved trip) {
         review = new TripScreen(this, trip.dir);
+        tab = UiState.Tab.TRIPS;
         render(0);
     }
 
-    void closeTrip() {
+    @Override public void closeTrip() {
         review = null;
         render(0);
     }
 
-    void confirmTripExport(File dir, boolean zip) {
+    @Override public boolean showing(TripScreen screen) { return review == screen && !isDestroyed(); }
+
+    @Override public void confirmTripExport(File dir, boolean zip) {
         if (exporting) {
             note("An export is already running.");
             return;
         }
-        new AlertDialog.Builder(this).setTitle(zip ? "Export private trip ZIP?" : "Export private CSV?")
-                .setMessage(zip ? "The ZIP is not encrypted. It can contain the bike’s full VIN, other identifiers and your route from phone GPS. Save it somewhere private. GearLink never shares it automatically."
-                        : "The CSV can contain the bike’s full VIN and other identifiers. Save it somewhere private. GearLink never shares it automatically.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Choose location", (d, w) -> {
+        show(components.confirm(zip ? "Export private trip ZIP?" : "Export private CSV?",
+                zip ? "The ZIP is not encrypted. It can contain the bike’s full VIN, other identifiers and your route from phone GPS. Save it somewhere private. GearLink never shares it automatically."
+                        : "The CSV can contain the bike’s full VIN and other identifiers. Save it somewhere private. GearLink never shares it automatically.",
+                "Choose location", Components.Kind.PRIMARY, () -> {
                     exportPath = dir.getPath();
                     exportZip = zip;
                     String name = "GearLink-trip-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date(TripScreen.startOf(dir)));
@@ -293,17 +442,16 @@ public class Main extends Activity {
                         exportPath = null;
                         note("No file picker available. The trip is unchanged.");
                     }
-                }).show();
+                }));
     }
 
-    void confirmDelete(File dir) {
+    @Override public void confirmDelete(File dir) {
         if (session != null && session.trip() != null && session.trip().dir().equals(dir)) {
             note("Stop recording before deleting this trip.");
             return;
         }
-        new AlertDialog.Builder(this).setTitle("Delete this trip?")
-                .setMessage("This permanently removes its ECU rows, GPS fixes and Bike Info from this phone.")
-                .setNegativeButton("Keep", null).setPositiveButton("Delete", (d, w) -> {
+        show(components.confirm("Delete this trip?", "This permanently removes its ECU rows, GPS fixes and Bike Info from this phone.",
+                "Delete", Components.Kind.DESTRUCTIVE, () -> {
                     if (exporting) {
                         note("Wait for the export to finish before deleting.");
                         return;
@@ -322,294 +470,61 @@ public class Main extends Activity {
                             render(0);
                         });
                     });
-                }).show();
+                }));
     }
-
-    boolean exporting() { return exporting; }
 
     // ---- rendering ----
 
-    private void changeTab(int next) {
-        cancelSweep();
-        tab = next;
-        review = null;
-        render(0);
+    private void render() { render(-1); }
+
+    private void refreshTab() {
+        if (session == null || review != null || rideTab == null) return;
+        switch (tab) {
+            case RIDE: rideTab.refresh(); break;
+            case TRIPS: tripsTab.refresh(); break;
+            case DATA: dataTab.refresh(); break;
+            default: devicesTab.refresh();
+        }
     }
 
-    private void render() { render(scroll.getScrollY()); }
-
-    boolean reviewShowing(TripScreen screen) { return review == screen && !isDestroyed(); }
-
-    String notice() { return notice; }
-
-    void render(int offset) {
-        if (offset < 0) offset = scroll.getScrollY();
-        final int target = offset;
-        cancelSweep();
+    private void render(int offset) {
+        if (scroll == null) return;
+        final int target = offset < 0 ? scroll.getScrollY() : offset;
         nav.removeAllViews();
-        String[] tabs = {"Dashboard", "Capture", "Devices"};
-        for (int i = 0; i < tabs.length; i++) {
-            final int next = i;
-            Button item = control(tabs[i], i == tab, () -> changeTab(next));
-            item.setTextSize(13);
-            item.setPadding(dp(3), dp(8), dp(3), dp(8));
-            item.setSelected(i == tab);
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-            p.setMargins(dp(2), 0, dp(2), 0);
-            nav.addView(item, p);
+        UiState.Tab selected = review != null ? UiState.Tab.TRIPS : tab;
+        for (UiState.Tab t : UiState.Tab.values()) {
+            final UiState.Tab next = t;
+            nav.addView(components.navItem(ICONS[t.ordinal()], t.label, t == selected, () -> open(next)),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
-        infoFrames = -1;
-        rpm = speed = battery = captureState = rows = info = sensors = dashboardStatus = tripTime = tripRows = tripGps = null;
-        capacity = null;
-        exportButton = null;
-        dial = null;
-        page = column();
-        page.setPadding(dp(20), dp(8), dp(20), dp(16));
+        page = components.column();
+        int pad = components.dp(20);
+        page.setPadding(pad, components.dp(16), pad, pad);
         scroll.removeAllViews();
         scroll.addView(page);
-        if (session == null) label(page, "Starting…", 15, MUTED);
-        else if (review != null) review.render(page);
-        else if (tab == 0) dashboard();
-        else if (tab == 1) capture();
-        else devices();
-        updateReadings();
+        if (session == null || rideTab == null) {
+            android.widget.TextView t = components.text(page, "Starting…", 16, Palette.MUTED);
+            t.setGravity(Gravity.CENTER);
+        } else if (review != null) review.render(page);
+        else switch (tab) {
+            case RIDE: rideTab.render(page); break;
+            case TRIPS: tripsTab.render(page); break;
+            case DATA: dataTab.render(page); break;
+            default: devicesTab.render(page);
+        }
+        setBackCallback(wantsBack());
         LinearLayout displayedPage = page;
         scroll.post(() -> { if (!isDestroyed() && page == displayedPage) scroll.scrollTo(0, target); });
     }
 
-    private void dashboard() {
-        String saved = mostRecent();
-        String shown = session.key() != null ? session.key() : saved;
-        button(page, (shown == null ? "Select device" : name(shown)) + "  ·  Devices ›", false, () -> changeTab(2));
-        dashboardStatus = label(page, session.message(), 14, session.subscribed() ? MINT : MUTED);
-        dial = new Dial();
-        page.addView(dial, new LinearLayout.LayoutParams(-1, dp(128)));
-        rpm = label(page, "—", 52, WHITE);
-        rpm.setGravity(Gravity.CENTER);
-        rpm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        TextView caption = label(page, "ENGINE RPM", 13, MUTED);
-        caption.setGravity(Gravity.CENTER);
-        caption.setLetterSpacing(.12f);
-        LinearLayout metrics = panel(page);
-        metrics.setOrientation(LinearLayout.HORIZONTAL);
-        metrics.setBaselineAligned(false);
-        speed = metric(metrics, "SPEED*");
-        battery = metric(metrics, "BATTERY*");
-        label(page, "* Experimental readings", 13, MUTED);
-        boolean linked = session.linked();
-        button(page, Dashboard.action(linked, saved != null), true, () -> {
-            if (linked) disconnect();
-            else if (saved != null) connect(saved);
-            else changeTab(2);
-        });
-        if (session.busy()) label(page, "A trip is recording. Disconnecting ends it.", 14, GOLD);
-        if (!linked && access() != Dashboard.Access.READY) recovery(page, access());
-        else if (!linked && saved != null && !session.paired(saved)) recovery(page, Dashboard.Access.PAIRING);
-    }
-
-    private void disconnect() {
-        session.disconnect(session.busy() ? "Disconnected by user" : "Disconnected. Reconnect when ready.");
-    }
-
-    private void connect(String key) {
-        if (!session.paired(key)) {
-            changeTab(2);
-            if (access() != Dashboard.Access.READY) recovery(page, access());
-            return;
-        }
-        if (!session.connect(key)) render();
-    }
-
-    private void capture() {
-        label(page, "Capture", 24, WHITE);
-        boolean busy = session.busy(), gps = service.gpsChoice();
-        LinearLayout card = panel(page);
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(head);
-        TextView state = new TextView(this);
-        state.setText(session.recording() ? "● Recording" : session.arming() ? "● Preparing…" : "● Ready to record");
-        state.setTextColor(MINT);
-        state.setTextSize(15);
-        head.addView(state, new LinearLayout.LayoutParams(0, -2, 1));
-        tripGps = new TextView(this);
-        tripGps.setTextColor(MUTED);
-        tripGps.setTextSize(13);
-        head.addView(tripGps);
-        tripTime = label(card, "00:00", 34, WHITE);
-        tripTime.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
-        tripRows = label(card, "", 14, MUTED);
-        Switch gpsSwitch = new Switch(this);
-        gpsSwitch.setText("Phone GPS");
-        gpsSwitch.setTextColor(WHITE);
-        gpsSwitch.setTextSize(15);
-        gpsSwitch.setMinHeight(dp(48));
-        gpsSwitch.setChecked(gps);
-        gpsSwitch.setEnabled(!busy);
-        gpsSwitch.setOnCheckedChangeListener((v, on) -> {
-            service.gpsChoice(on);
-            render();
-        });
-        card.addView(gpsSwitch);
-        label(card, busy ? "Recording continues with the screen locked or while you use other apps."
-                : gps ? "Saves your route privately on this phone. Android will ask for location access."
-                : "Bike only. Your GPS choice is remembered.", 13, MUTED);
-        if (busy && !getSystemService(NotificationManager.class).areNotificationsEnabled()) {
-            label(card, "Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.", 13, GOLD);
-        }
-        Button main = button(card, busy ? "Stop recording" : "Start trip", true, this::startOrStop);
-        if (busy) main.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30000000), rounded(STOP, 12), null));
-        label(page, session.message(), 14, session.recording() ? MINT : MUTED);
-        if (notice != null) label(page, notice, 14, GOLD);
-
-        label(page, "Saved trips", 18, WHITE);
-        if (trips == null) label(page, "Loading…", 14, MUTED);
-        else if (trips.isEmpty()) label(page, "No saved trips yet.", 14, MUTED);
-        else for (TripScreen.Saved trip : trips) {
-            boolean current = session.trip() != null && session.trip().dir().equals(trip.dir);
-            Button row = button(page, trip.title() + "\n" + (current ? "Recording now" : trip.detail()) + (current ? "" : "  ·  Review ›"), false,
-                    () -> { if (!current && !trip.active) openTrip(trip); });
-            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            row.setEnabled(!current && !trip.active);
-        }
-        label(page, "Trips stay private on this phone, excluded from backup, until you delete them.", 13, MUTED);
-
-        button(page, showLive ? "Hide live records" : "Live records · Bike Info ›", false, () -> {
-            showLive = !showLive;
-            render();
-        });
-        if (!showLive) return;
-        LinearLayout live = panel(page);
-        captureState = label(live, "", 14, MUTED);
-        rows = label(live, "", 21, WHITE);
-        capacity = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        capacity.setMax(10000);
-        capacity.setProgressTintList(ColorStateList.valueOf(MINT));
-        capacity.setContentDescription("Live buffer capacity");
-        live.addView(capacity);
-        label(live, "Live buffer without a trip. At 10,000 rows, new records replace the oldest. Starting a new connection clears it.", 13, MUTED);
-        exportButton = button(page, "Stop & export live CSV", false, this::confirmRolling);
-        label(page, "Keep exports private. CSV may include the bike’s VIN.", 13, MUTED);
-        button(page, showInfo ? "Hide Bike Info" : "Bike Info", false, () -> {
-            showInfo = !showInfo;
-            render();
-        });
-        if (showInfo) {
-            label(page, "Experimental · may show VIN and other identifiers.", 13, MUTED);
-            info = label(panel(page), "", 14, WHITE);
-            info.setTextIsSelectable(true);
-        }
-        label(page, "Live readings · experimental", 18, WHITE);
-        sensors = label(panel(page), "—", 15, WHITE);
-    }
-
-    private void devices() {
-        label(page, "Devices", 24, WHITE);
-        label(page, session.message(), 14, MUTED);
-        if (access() != Dashboard.Access.READY) recovery(page, access());
-        label(page, "REMEMBERED ON THIS PHONE", 13, MUTED);
-        List<String> keys = session.recent.keys();
-        if (keys.isEmpty()) label(page, "No remembered devices yet.", 15, MUTED);
-        for (String key : keys) deviceCard(key, true);
-        label(page, "OTHER ANDROID-PAIRED DEVICES", 13, MUTED);
-        List<String> others = new ArrayList<>(session.pairedKeys());
-        others.removeAll(keys);
-        others.sort(Comparator.comparing(this::name, String.CASE_INSENSITIVE_ORDER));
-        if (others.isEmpty()) label(page, "No other paired devices available.", 15, MUTED);
-        for (String key : others) deviceCard(key, false);
-        label(page, "Forget removes the shortcut, not Android pairing.", 14, MUTED);
-    }
-
-    private void deviceCard(String key, boolean saved) {
-        LinearLayout card = panel(page);
-        label(card, name(key), 18, WHITE);
-        boolean active = key.equals(session.key());
-        if (active) {
-            label(card, session.subscribed() ? "Connected" : "Connecting…", 14, MINT);
-            button(card, "Disconnect", false, this::disconnect);
-        } else {
-            if (session.paired(key)) button(card, saved ? "Reconnect" : "Connect", false, () -> connect(key));
-            else if (access() == Dashboard.Access.READY) recovery(card, Dashboard.Access.PAIRING);
-            if (saved) button(card, "Forget", false, () -> {
-                service.forget(key);
-                render();
-            });
-        }
-    }
-
-    private String mostRecent() {
-        List<String> keys = session == null ? Collections.<String>emptyList() : session.recent.keys();
-        return keys.isEmpty() ? null : keys.get(0);
-    }
-
-    private String name(String key) {
-        BluetoothDevice bike = service == null ? null : service.paired().get(key);
-        String title = bike == null ? "Remembered bike" : "Paired device";
-        if (bike != null) try {
-            String resolved = bike.getName();
-            if (resolved != null && !resolved.trim().isEmpty()) title = resolved;
-        } catch (SecurityException ignored) {
-            // The access check will show recovery if permission was revoked.
-        }
-        return title + " · " + key.substring(key.length() - 5);
-    }
-
-    private void recovery(LinearLayout parent, Dashboard.Access reason) {
-        String text = reason == Dashboard.Access.PERMISSION && permissionDenied
-                && !shouldShowRequestPermissionRationale(RecorderService.BLUETOOTH) ? "Open app settings" : reason.action;
-        button(parent, text, false, () -> recover(reason));
-    }
-
-    static String clock(long ms) {
-        long s = Math.max(0, ms) / 1000;
-        return s >= 3600 ? String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-                : String.format(Locale.US, "%02d:%02d", s / 60, s % 60);
-    }
-
-    private void updateReadings() {
-        if (session == null) return;
-        if (rpm != null) {
-            String value = session.reading("RPM");
-            set(rpm, value);
-            set(speed, session.reading("Speed"));
-            set(battery, session.reading("Battery"));
-            if (sweep == null) dial.setValue(value.equals("—") ? 0 : Integer.parseInt(value));
-            set(dashboardStatus, session.message());
-        }
-        if (tripTime != null) {
-            boolean busy = session.busy();
-            set(tripTime, clock(busy ? session.duration() : 0));
-            set(tripRows, busy ? String.format(Locale.US, "%,d rows saved", session.saved())
-                    : session.lastTrip() != null ? String.format(Locale.US, "Last trip %s · %,d rows saved", clock(session.lastDuration()), session.lastRows())
-                    : "No trip recording");
-            set(tripGps, busy ? session.gpsLabel() : service.gpsChoice() ? "Phone GPS on" : "Bike only");
-        }
-        if (captureState != null) {
-            set(captureState, session.message() + "\nPackets: " + session.packets() + " · Dropped: " + session.meter.dropped);
-            set(rows, String.format(Locale.US, "%,d / 10,000 rows", session.meter.rows.size()));
-            capacity.setProgress(session.meter.rows.size());
-            exportButton.setEnabled(!session.meter.rows.isEmpty() && exportRows == null && !session.busy());
-            exportButton.setAlpha(exportButton.isEnabled() ? 1 : .62f);
-            StringBuilder live = new StringBuilder();
-            if (session.subscribed()) for (String key : session.meter.live.keySet()) {
-                if (live.length() != 0) live.append('\n');
-                live.append(key).append(": ").append(session.reading(key));
-            }
-            set(sensors, live.length() == 0 ? "—" : live.toString());
-        }
-        if (info != null && infoFrames != session.meter.frames) {
-            infoFrames = session.meter.frames;
-            set(info, session.meter.info());
-        }
-    }
-
     // ---- exports ----
 
-    private void confirmRolling() {
+    @Override public void confirmRolling() {
         if (session == null || session.busy() || session.meter.rows.isEmpty() || exportRows != null) return;
-        new AlertDialog.Builder(this).setTitle("Export live CSV?")
-                .setMessage("This stops the live connection. The CSV may contain the bike’s full VIN and other identifiers. Save it somewhere private.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Stop & export", (d, which) -> {
+        show(components.confirm("Export live CSV?",
+                "This stops the live connection. The CSV may contain the bike’s full VIN and other identifiers. Save it somewhere private.",
+                "Stop & export", Components.Kind.PRIMARY, () -> {
+                    if (session == null || exportRows != null) return;
                     exportRows = session.rollingRows();
                     if (exportRows == null) return;
                     session.disconnect("Capture stopped.");
@@ -621,7 +536,7 @@ public class Main extends Activity {
                         session.rollingDone();
                         note("No file picker available. Capture is still on this screen.");
                     }
-                }).show();
+                }));
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -685,140 +600,5 @@ public class Main extends Activity {
                 if (!isDestroyed()) note(text);
             });
         });
-    }
-
-    // ---- motion ----
-
-    private void playSweep() {
-        if (motionPlayed || dial == null) return;
-        motionPlayed = true;
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
-        Dial target = dial;
-        sweep = ValueAnimator.ofInt(0, 8000, 0);
-        sweep.setDuration(650);
-        sweep.addUpdateListener(a -> {
-            target.setValue((Integer) a.getAnimatedValue());
-            if (a.getAnimatedFraction() >= 1) sweep = null;
-        });
-        sweep.start();
-    }
-
-    private void cancelSweep() {
-        if (sweep != null) {
-            sweep.cancel();
-            sweep = null;
-        }
-    }
-
-    private final class Dial extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF bounds = new RectF();
-        private int value;
-
-        Dial() {
-            super(Main.this);
-            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        }
-
-        void setValue(int newValue) {
-            if (value == newValue) return;
-            value = newValue;
-            invalidate();
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float radius = Math.min(getWidth() * .43f, getHeight() - dp(22));
-            float x = getWidth() / 2f, y = getHeight() - dp(8);
-            bounds.set(x - radius, y - radius, x + radius, y + radius);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(10));
-            for (int i = 0; i < 40; i++) {
-                paint.setColor(value * 40f / 8000 > i ? MINT : 0xff314450);
-                canvas.drawArc(bounds, 180 + 4.5f * i, 3.4f, false, paint);
-            }
-            if (value > 0) {
-                double angle = Math.PI * (1 + Math.min(value, 8000) / 8000.0);
-                float endX = x + (float) Math.cos(angle) * (radius - dp(15));
-                float endY = y + (float) Math.sin(angle) * (radius - dp(15));
-                paint.setColor(MINT);
-                paint.setStrokeWidth(dp(3));
-                canvas.drawLine(x, y, endX, endY, paint);
-            }
-        }
-    }
-
-    // ---- view helpers shared with TripScreen ----
-
-    int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-
-    LinearLayout column() {
-        LinearLayout view = new LinearLayout(this);
-        view.setOrientation(LinearLayout.VERTICAL);
-        return view;
-    }
-
-    GradientDrawable rounded(int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        return shape;
-    }
-
-    LinearLayout panel(LinearLayout parent) {
-        LinearLayout child = column();
-        child.setPadding(dp(16), dp(8), dp(16), dp(8));
-        child.setBackground(rounded(PANEL, 16));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, dp(8), 0, dp(8));
-        parent.addView(child, params);
-        return child;
-    }
-
-    private TextView metric(LinearLayout row, String title) {
-        LinearLayout box = column();
-        row.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
-        label(box, title, 13, MUTED);
-        return label(box, "—", 21, WHITE);
-    }
-
-    TextView label(LinearLayout box, String text, int size, int color) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        view.setPadding(0, dp(4), 0, dp(4));
-        box.addView(view);
-        return view;
-    }
-
-    void set(TextView view, String text) {
-        if (view != null && !text.contentEquals(view.getText())) view.setText(text);
-    }
-
-    Button control(String text, boolean primary, Runnable action) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(text);
-        button.setTextSize(15);
-        button.setMinHeight(dp(48));
-        button.setMinimumHeight(dp(48));
-        button.setMinWidth(dp(48));
-        button.setMinimumWidth(dp(48));
-        button.setPadding(dp(12), dp(8), dp(12), dp(8));
-        button.setTextColor(primary ? BG : WHITE);
-        button.setBackgroundTintList(null);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x30000000 : 0x36ffffff),
-                rounded(primary ? MINT : BUTTON, 12), null));
-        button.setOnClickListener(v -> action.run());
-        return button;
-    }
-
-    Button button(LinearLayout box, String text, boolean primary, Runnable action) {
-        Button button = control(text, primary, action);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, dp(5), 0, dp(5));
-        box.addView(button, params);
-        return button;
     }
 }

@@ -40,6 +40,7 @@ final class RideTab {
     static final String NOTE = "Readings other than RPM are decoded experimentally and may be inaccurate.";
 
     private final Host host;
+    private Dialog picker;
     private final List<Runnable> updaters = new ArrayList<>();
     private boolean customizing;
     private String shape;
@@ -643,9 +644,11 @@ final class RideTab {
             });
         }
         ui.button(box, "Cancel", Components.Kind.NEUTRAL, () -> ref[0].dismiss());
-        ref[0] = ui.sheet(box);
+        ref[0] = picker = ui.sheet(box);
         ref[0].show();
     }
+
+    void dismiss() { if (picker != null && picker.isShowing()) picker.dismiss(); picker = null; }
 
     // ---- bottom action ----
 

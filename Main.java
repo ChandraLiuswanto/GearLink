@@ -177,6 +177,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         ui.removeCallbacksAndMessages(null);
         for (Dialog d : dialogs) if (d.isShowing()) d.dismiss();
         dialogs.clear();
+        if (rideTab != null) rideTab.dismiss();
         setBackCallback(false);
         super.onDestroy();
     }

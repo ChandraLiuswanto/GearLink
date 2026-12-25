@@ -1,0 +1,456 @@
+package local.gearlink;
+
+import java.io.File;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.util.*;
+import java.util.concurrent.Executor;
+import java.util.function.LongSupplier;
+
+/**
+ * Production connection and recording controller. Every method runs on one serialized thread;
+ * Android callbacks are posted there by RecorderService. File work goes through {@code io}.
+ */
+final class Session {
+    interface Transport {
+        Object connect(String key);
+        boolean discover(Object link);
+        Object descriptor(Object link);
+        boolean enable(Object link, Object cccd);
+        void close(Object link);
+    }
+
+    interface History { boolean save(List<String> keys); }
+
+    interface Disk { TripStore open(long utc, boolean gps, String header, String startup) throws IOException; }
+
+    interface Host {
+        void changed();
+        /** A trip is armed: promote the service to the foreground, and start GPS when chosen. */
+        void recording(int trip, boolean gps);
+        /** The trip ended or never started: stop GPS and leave the foreground. */
+        void idle(String reason);
+    }
+
+    static final long CONNECT_MS = 20000, SILENT_MS = 20000, FIX_FRESH_MS = 2000;
+    static final String STORAGE_FAILED = "Storage failed or full. Recording stopped; saved rows are kept.";
+
+    final Meter meter;
+    final Recent recent;
+    private final LongSupplier wall, elapsed;
+    private final Transport transport;
+    private final History history;
+    private final Disk disk;
+    private final Executor io, main;
+    private final Host host;
+
+    private Dashboard.Access access = Dashboard.Access.READY;
+    private final Set<String> paired = new LinkedHashSet<String>();
+    private Object link, pending;
+    private String key, message = "Select an Android-paired bike. Test only while parked.";
+    private boolean subscribed;
+    private int packets;
+    private long deadline;
+    private String[] exporting;
+
+    // Trip state. tripGeneration identifies one Start; stale callbacks carry an older value.
+    private int tripGeneration;
+    private boolean arming, tripGps, approximate, gpsAvailable;
+    private String tripKey, gpsBlocked, gpsOff;
+    private TripStore store;
+    private TripAnalysis analysis;
+    private long origin, lastFix = -1, lastDuration, lastRows;
+    private Meter first;
+    private final Set<Integer> firstIds = new HashSet<Integer>();
+    private long firstWall, firstElapsed;
+    private File lastTrip;
+    private int finishing;
+
+    Session(LongSupplier wall, LongSupplier elapsed, Transport transport, History history, Disk disk,
+            Executor io, Executor main, Host host, Recent recent) {
+        this.wall = wall;
+        this.elapsed = elapsed;
+        this.transport = transport;
+        this.history = history;
+        this.disk = disk;
+        this.io = io;
+        this.main = main;
+        this.host = host;
+        this.recent = recent;
+        this.meter = new Meter(wall, elapsed);
+    }
+
+    // ---- state for the UI ----
+
+    String message() { return message; }
+    String key() { return key; }
+    boolean linked() { return link != null; }
+    boolean connecting() { return link != null && !subscribed; }
+    boolean subscribed() { return subscribed; }
+    int packets() { return packets; }
+    Dashboard.Access access() { return access; }
+    boolean paired(String k) { return paired.contains(k); }
+    Set<String> pairedKeys() { return new LinkedHashSet<String>(paired); }
+    boolean recording() { return store != null; }
+    boolean arming() { return arming; }
+    boolean busy() { return store != null || arming; }
+    boolean finishing() { return finishing > 0; }
+    TripStore trip() { return store; }
+    int tripGeneration() { return tripGeneration; }
+    String tripKey() { return busy() ? tripKey : null; }
+    File lastTrip() { return lastTrip; }
+    long lastDuration() { return lastDuration; }
+    long lastRows() { return lastRows; }
+    long duration() { return store == null ? 0 : Math.max(0, elapsed.getAsLong() - origin); }
+    long saved() { return store == null ? 0 : store.saved(); }
+    boolean tripGps() { return tripGps; }
+
+    String reading(String field) {
+        return Dashboard.reading(subscribed, meter.fresh(field, elapsed.getAsLong()));
+    }
+
+    void note(String text) {
+        message = text;
+        host.changed();
+    }
+
+    // ---- access and connection ----
+
+    /** Applies the latest Android access state; returns whether anything visible changed. */
+    boolean access(Dashboard.Access next, Collection<String> keys) {
+        Set<String> now = new LinkedHashSet<String>(keys);
+        boolean changed = next != access || !paired.equals(now);
+        access = next;
+        paired.clear();
+        paired.addAll(now);
+        if (link != null && !paired.contains(key)) {
+            stop(access == Dashboard.Access.PERMISSION ? "Nearby devices permission required."
+                    : access == Dashboard.Access.BLUETOOTH ? "Bluetooth is off."
+                    : "This bike is no longer paired. Pair it in Android to reconnect.");
+            return true;
+        }
+        if (changed) host.changed();
+        return changed;
+    }
+
+    boolean connect(String k) {
+        if (k == null || access != Dashboard.Access.READY || !paired.contains(k)) return false;
+        if (k.equals(key)) return true;
+        if (busy() && !k.equals(tripKey)) {
+            note("Stop the trip before switching bikes.");
+            return false;
+        }
+        closeLink();
+        meter.rows.clear();
+        meter.dropped = 0;
+        packets = 0;
+        message = "Connecting…";
+        key = k;
+        try {
+            link = transport.connect(k);
+        } catch (SecurityException e) {
+            stop("Nearby devices permission required.");
+            return false;
+        }
+        if (link == null) {
+            stop("Connection unavailable. Check ignition and retry.");
+            return false;
+        }
+        deadline = elapsed.getAsLong() + CONNECT_MS;
+        host.changed();
+        return true;
+    }
+
+    void disconnect(String reason) { stop(reason); }
+
+    void connection(Object g, boolean success, boolean connected, int code) {
+        if (!Dashboard.current(link, g)) return;
+        if (!success || !connected) {
+            stop("Disconnected · GATT " + code);
+            return;
+        }
+        try {
+            if (!transport.discover(g)) stop("Cannot read services. Retry connection.");
+        } catch (SecurityException e) {
+            stop("Nearby devices permission required.");
+        }
+    }
+
+    void services(Object g, boolean success, int code) {
+        if (!Dashboard.current(link, g) || pending != null || subscribed) return;
+        try {
+            Object cccd = success ? transport.descriptor(g) : null;
+            if (cccd == null) {
+                stop("Expected telemetry service not found · GATT " + code);
+                return;
+            }
+            pending = cccd;
+            if (!transport.enable(g, cccd)) stop("Cannot subscribe. Retry connection.");
+        } catch (SecurityException e) {
+            stop("Nearby devices permission required.");
+        }
+    }
+
+    void descriptor(Object g, Object written, boolean success, int code) {
+        if (!Dashboard.subscription(link, g, pending, written)) return;
+        if (!success) {
+            stop("Subscription failed · GATT " + code);
+            return;
+        }
+        pending = null;
+        subscribed = true;
+        deadline = elapsed.getAsLong() + SILENT_MS;
+        message = "Connected · waiting for data";
+        recent.subscription(key, true);
+        if (!history.save(recent.keys())) message = "Could not save remembered devices. Try again.";
+        host.changed();
+    }
+
+    void data(Object g, byte[] bytes) {
+        if (!Dashboard.current(link, g) || !subscribed) return;
+        meter.feed(bytes);
+        packets++;
+        if (packets == 1) {
+            message = "Connected · receiving telemetry";
+            host.changed();
+        }
+    }
+
+    /** Periodic check on the elapsed clock: connection and silence deadlines, gaps and storage health. */
+    void tick() {
+        long now = elapsed.getAsLong();
+        if (link != null && !subscribed && now >= deadline) stop("Connection timed out. Check ignition and retry.");
+        else if (subscribed && packets == 0 && now >= deadline) stop("No telemetry received. Check ignition and retry.");
+        if (store != null) {
+            if (store.failed()) storageFailed();
+            else analysis.tick(now - origin);
+        }
+    }
+
+    private void stop(String reason) {
+        endTrip(reason, true); // finalize before clearLive drops the latest snapshot
+        closeLink();
+        message = reason;
+        host.changed();
+    }
+
+    private void closeLink() {
+        Object old = link;
+        link = null;
+        key = null;
+        pending = null;
+        subscribed = false;
+        meter.clearLive();
+        if (old != null) try { transport.close(old); } catch (SecurityException ignored) { }
+    }
+
+    // ---- rolling export (v0.3 live buffer) ----
+
+    String[] rollingRows() {
+        if (meter.rows.isEmpty() || exporting != null || busy()) return null;
+        exporting = meter.rows.toArray(new String[0]);
+        return exporting;
+    }
+
+    void rollingDone() { exporting = null; }
+
+    boolean rollingBusy() { return exporting != null; }
+
+    // ---- trips ----
+
+    /** Visible Start: arms storage first, then attaches to the existing link or connects. */
+    boolean startTrip(String k, boolean gps) {
+        if (busy() || k == null || access != Dashboard.Access.READY || !paired.contains(k)) return false;
+        if (link != null && !k.equals(key)) {
+            note("Disconnect the other bike before starting a trip.");
+            return false;
+        }
+        final int gen = ++tripGeneration;
+        final boolean attach = link != null;
+        final long utc = wall.getAsLong();
+        final String startup = attach ? meter.info() : "";
+        arming = true;
+        tripKey = k;
+        tripGps = gps;
+        message = "Preparing trip storage…";
+        host.changed();
+        io.execute(() -> {
+            TripStore opened;
+            try { opened = disk.open(utc, gps, Meter.header, startup); } catch (IOException | RuntimeException e) { opened = null; }
+            final TripStore s = opened;
+            main.execute(() -> armed(gen, s, attach, k, gps));
+        });
+        return true;
+    }
+
+    private void armed(int gen, TripStore s, boolean attach, String k, boolean gps) {
+        if (gen != tripGeneration || !arming) {
+            if (s != null) seal(s, 0, "Stopped before recording started", false, null);
+            return;
+        }
+        arming = false;
+        if (s == null) {
+            message = "Cannot create trip storage. Free space and retry.";
+            host.idle(message);
+            host.changed();
+            return;
+        }
+        if (attach && (link == null || !k.equals(key))) {
+            seal(s, 0, "Disconnected before the trip started", false, null);
+            message = "Disconnected before the trip started.";
+            host.idle(message);
+            host.changed();
+            return;
+        }
+        store = s;
+        origin = elapsed.getAsLong();
+        analysis = new TripAnalysis();
+        analysis.events = (ms, line) -> offer("events", ms, line);
+        lastFix = -1;
+        gpsBlocked = gpsOff = null;
+        gpsAvailable = approximate = false;
+        firstIds.clear();
+        first = attach ? null : new Meter(() -> firstWall, () -> firstElapsed);
+        offer("events", 0, "0,start,,\n");
+        if (attach && !s.startup(meter.info())) { storageFailed(); return; }
+        meter.sink = this::row;
+        message = "Recording trip";
+        host.recording(gen, gps);
+        if (!attach) connect(k);
+        host.changed();
+    }
+
+    private void row(long wallMs, long elapsedMs, int id, byte[] data, String csv) {
+        TripStore s = store;
+        if (s == null) return;
+        long ms = elapsedMs - origin;
+        if (ms < 0) return;
+        if (!s.offer("ecu", ms, csv)) { storageFailed(); return; }
+        analysis.ecu(ms, id, data);
+        if (store != null && first != null && firstIds.add(id)) {
+            firstWall = wallMs;
+            firstElapsed = elapsedMs;
+            first.record(id, data);
+            if (!s.startup(first.info())) storageFailed();
+        }
+    }
+
+    private void offer(String stream, long ms, String line) {
+        TripStore s = store;
+        if (s != null && !s.offer(stream, ms, line)) storageFailed();
+    }
+
+    private void storageFailed() {
+        endTrip(STORAGE_FAILED, false);
+        host.changed();
+    }
+
+    /** User or notification Stop scoped to one trip; other generations are ignored. */
+    boolean stopTrip(int gen, String reason) {
+        if (gen != tripGeneration) return false;
+        if (arming) {
+            arming = false;
+            message = reason;
+            host.idle(reason);
+            host.changed();
+            return true;
+        }
+        if (store == null) return false;
+        endTrip(reason, true);
+        host.changed();
+        return true;
+    }
+
+    private void endTrip(String reason, boolean complete) {
+        if (arming) {
+            arming = false;
+            host.idle(reason);
+        }
+        TripStore s = store;
+        if (s == null) return;
+        store = null;
+        meter.sink = null;
+        long ms = Math.max(0, elapsed.getAsLong() - origin);
+        TripAnalysis a = analysis;
+        a.events = (t, line) -> s.offer("events", t, line);
+        a.tick(ms);
+        s.offer("events", ms, ms + ",end,,\n");
+        lastTrip = s.dir();
+        lastDuration = ms;
+        lastRows = s.saved();
+        message = reason;
+        seal(s, ms, reason, complete, meter.info());
+        tripGps = false;
+        host.idle(reason);
+    }
+
+    private void seal(TripStore s, long ms, String reason, boolean complete, String latest) {
+        finishing++;
+        io.execute(() -> {
+            String failure = null;
+            try { s.finish(ms, reason, complete, latest); } catch (IOException | RuntimeException e) { failure = "Could not finish the trip. It will be recovered on next start."; }
+            final String f = failure;
+            final long rows = s.saved();
+            main.execute(() -> {
+                finishing--;
+                if (s.dir().equals(lastTrip)) lastRows = rows;
+                if (f != null) message = f;
+                host.changed();
+            });
+        });
+    }
+
+    // ---- phone GPS ----
+
+    void gpsAccess(boolean fine) {
+        approximate = !fine;
+        host.changed();
+    }
+
+    /** Accepts one in-trip phone fix; rejects stale, duplicate, late and invalid fixes. */
+    boolean fix(int gen, long fixElapsedMs, long utc, double lat, double lon, double accuracyM, Double speedKmh) {
+        if (gen != tripGeneration || store == null || !tripGps || gpsBlocked != null) return false;
+        long ms = fixElapsedMs - origin;
+        if (ms < 0 || !analysis.fix(ms, lat, lon, accuracyM, speedKmh)) return false;
+        if (!gpsAvailable) {
+            gpsAvailable = true;
+            gpsOff = null;
+            analysis.gpsAvailable(ms, true);
+        }
+        lastFix = fixElapsedMs;
+        offer("gps", ms, utc + "," + ms + "," + plain(lat) + "," + plain(lon) + "," + plain(accuracyM) + ","
+                + (speedKmh == null ? "" : String.format(Locale.ROOT, "%.2f", speedKmh)) + "\n");
+        return true;
+    }
+
+    /** The provider was switched off or on in Android; fixes resume when it returns. */
+    void gpsProvider(int gen, boolean enabled) {
+        if (gen != tripGeneration || store == null || !tripGps || gpsBlocked != null) return;
+        gpsOff = enabled ? null : "GPS turned off in Android";
+        if (gpsAvailable != enabled) {
+            gpsAvailable = enabled;
+            analysis.gpsAvailable(Math.max(0, elapsed.getAsLong() - origin), enabled);
+        }
+        host.changed();
+    }
+
+    /** Denial, revocation or SecurityException: GPS stops for this trip, ECU recording continues. */
+    void gpsUnavailable(int gen, String why) {
+        if (gen != tripGeneration || store == null || !tripGps || gpsBlocked != null) return;
+        gpsBlocked = why;
+        gpsAvailable = false;
+        analysis.gpsAvailable(Math.max(0, elapsed.getAsLong() - origin), false);
+        host.changed();
+    }
+
+    String gpsLabel() {
+        if (!tripGps) return "Bike only";
+        if (gpsBlocked != null) return gpsBlocked;
+        if (gpsOff != null) return gpsOff;
+        if (lastFix < 0) return "Waiting for GPS fix";
+        if (elapsed.getAsLong() - lastFix >= FIX_FRESH_MS) return "No recent GPS fix";
+        return approximate ? "GPS · approximate" : "GPS · precise";
+    }
+
+    private static String plain(double v) { return BigDecimal.valueOf(v).toPlainString(); }
+}

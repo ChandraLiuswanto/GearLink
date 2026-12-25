@@ -38,14 +38,21 @@ public class Check {
 
     private static void freshness() {
         assert new Meter().fresh("RPM", 0).equals("—");
-        Meter m = new Meter();
+        long wallAtReceipt = 1_800_000_000_000L;
+        long[] w = {wallAtReceipt}, e = {5000};
+        Meter m = new Meter(() -> w[0], () -> e[0]);
         assert m.feed(rpmFrame(0, 0)) == 0;
-        long now = m.seen.get("RPM");
-        assert m.fresh("RPM", now).equals("RPM: 0");
-        assert m.fresh("Speed", now + 1999).equals("Speed: 0 km/h");
-        assert m.fresh("Battery", now + 1999).equals("Battery: 0.00 V");
-        for (String key : new String[]{"RPM", "Speed", "Battery"}) assert m.fresh(key, now + 2000).equals("—");
+        assert m.fresh("RPM", e[0]).equals("RPM: 0");
+        for (long wallJump : new long[]{86_400_000, -86_400_000}) {
+            w[0] = wallAtReceipt + wallJump;
+            assert m.fresh("RPM", e[0] + 1999).equals("RPM: 0");
+            assert m.fresh("Speed", e[0] + 1999).equals("Speed: 0 km/h");
+            assert m.fresh("Battery", e[0] + 1999).equals("Battery: 0.00 V");
+            for (String key : new String[]{"RPM", "Speed", "Battery"}) assert m.fresh(key, e[0] + 2000).equals("—");
+        }
         assert m.info().contains("RPM: 0;");
+        assert m.info().contains("Received (unix ms): " + wallAtReceipt + "\n");
+        assert m.rows.getLast().startsWith(wallAtReceipt + ",0x1,");
     }
 
     private static void scalarInfo() {

@@ -2,6 +2,7 @@ package local.gearlink;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 class Meter {
     private static final String MISSING = "—";
     private static final long FRESH_MS = 2000;
@@ -53,6 +54,17 @@ class Meter {
         }
     }
 
+    private final LongSupplier wallClock, elapsedClock;
+
+    Meter() {
+        this(System::currentTimeMillis, () -> System.nanoTime() / 1_000_000L);
+    }
+
+    Meter(LongSupplier wall, LongSupplier elapsed) {
+        wallClock = wall;
+        elapsedClock = elapsed;
+    }
+
     private final Map<Integer, Snapshot> snapshots = new LinkedHashMap<>();
     byte[] buf=new byte[0];
     final ArrayDeque<String> rows=new ArrayDeque<>();
@@ -82,7 +94,8 @@ class Meter {
     }
     int record(int id,byte[] data){
         int[] b=new int[data.length];for(int i=0;i<b.length;i++)b[i]=u(data,i);
-        long now=System.currentTimeMillis(); int rpm=-1;
+        long wallMs = wallClock.getAsLong(), elapsedMs = elapsedClock.getAsLong();
+        int rpm=-1;
         String fields="";
         if(id==1 && b.length>=33){
             rpm=word(data,0);if(rpm>15000)rpm=-1;
@@ -96,15 +109,15 @@ class Meter {
             if(id==0xf702)fields="Last trip: "+n/10.0+" km";
         }
         if(!fields.isEmpty())for(String field:fields.split(";")){
-            String key=field.split(":")[0];live.put(key,field);seen.put(key,now);
+            String key=field.split(":")[0];live.put(key,field);seen.put(key,elapsedMs);
         }
         String raw = hex(data);
         BikeField field = bikeFields.get(id);
         // Bike Info is a separate projection; export retains its original fields.
         String decoded = field == null ? (fields.isEmpty() ? MISSING : fields) : field.fields(data);
-        snapshots.put(id, new Snapshot(now, raw, decoded));
+        snapshots.put(id, new Snapshot(wallMs, raw, decoded));
         if(rows.size()==10000){rows.removeFirst();dropped++;}
-        rows.add(now+",0x"+Integer.toHexString(id)+","+raw+","+fields+"\n");return rpm;
+        rows.add(wallMs+",0x"+Integer.toHexString(id)+","+raw+","+fields+"\n");return rpm;
     }
 
     String fresh(String key, long now) {

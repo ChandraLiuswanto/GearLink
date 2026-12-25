@@ -1,6 +1,6 @@
 # GearLink v0.4 — Trip recorder design
 
-**Status:** Approved (since 2026-12-25 09:51 WIB)
+**Status:** Done (since 2026-12-25 10:36 WIB)
 
 ## Purpose
 
@@ -58,3 +58,4 @@ After stopping, export through Android’s file picker. Warn that CSV can contai
 - 2026-12-25 09:47 WIB: Draft
 - 2026-12-25 09:47 WIB: Waiting approval
 - 2026-12-25 09:51 WIB: Approved
+- 2026-12-25 10:36 WIB: Done

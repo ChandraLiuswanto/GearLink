@@ -12,10 +12,42 @@ public class StoreCheck {
     static void ok(boolean c, String what) { if (!c) throw new AssertionError(what); n++; }
     static void eq(Object a, Object b) { if (!String.valueOf(a).equals(String.valueOf(b))) throw new AssertionError(a + " != " + b); n++; }
 
+    static final List<File> temps = new ArrayList<File>();
+
     static File tmp() throws IOException {
         File d = File.createTempFile("gearlink-store", "");
         if (!d.delete() || !d.mkdirs()) throw new IOException("tmp");
+        temps.add(d);
         return d;
+    }
+
+    static void wipe(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) wipe(k);
+        f.delete();
+    }
+
+    static Map<String, byte[]> unzip(byte[] zip) throws IOException {
+        Map<String, byte[]> out = new LinkedHashMap<String, byte[]>();
+        try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(new ByteArrayInputStream(zip))) {
+            java.util.zip.ZipEntry e;
+            byte[] buf = new byte[8192];
+            while ((e = in.getNextEntry()) != null) {
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                int k;
+                while ((k = in.read(buf)) > 0) b.write(buf, 0, k);
+                out.put(e.getName(), b.toByteArray());
+            }
+        }
+        return out;
+    }
+
+    static String utf(byte[] b) { return new String(b, StandardCharsets.UTF_8); }
+
+    static final class Broken extends OutputStream {
+        int left;
+        Broken(int left) { this.left = left; }
+        @Override public void write(int b) throws IOException { if (left-- <= 0) throw new IOException("destination failed"); }
     }
 
     static String row(long unix, int id, String raw, String fields) {
@@ -36,6 +68,8 @@ public class StoreCheck {
     public static void main(String[] x) throws Exception {
         long start = System.nanoTime();
         journal();
+        exports();
+        for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 
@@ -159,5 +193,84 @@ public class StoreCheck {
         ok(gm.contains("\"complete\":false"), gm);
         eq(lines(g.dir(), "ecu").size(), g.saved());
         ok(g.saved() < 50, "not all rows claimed saved");
+    }
+
+    static void exports() throws Exception {
+        File root = tmp();
+        TripStore t = TripStore.open(root, 2000, true, H, "Bike \"A\"");
+        String r1 = row(2001, 1, "00ff", "RPM: 0;Speed: 0 km/h");
+        String r2 = row(2016, 0x1234, "0102", "");
+        t.offer("ecu", 1, r1);
+        t.offer("gps", 3, "2003,3,1.234567,103.987654,5.0,\n"); // missing speed stays empty
+        t.offer("events", 0, "0,start,,12.50\n");
+        t.offer("ecu", 16, r2);
+        t.offer("events", 16, "16,end,0,\n");
+        t.finish(16, "Stopped \"by\" user", true, "Latest \"B\"");
+
+        ByteArrayOutputStream csv = new ByteArrayOutputStream();
+        TripStore.export(t.dir(), false, csv);
+        eq(utf(csv.toByteArray()), H + r1 + r2);
+
+        ByteArrayOutputStream zb = new ByteArrayOutputStream();
+        TripStore.export(t.dir(), true, zb);
+        Map<String, byte[]> z = unzip(zb.toByteArray());
+        eq(z.keySet(), Arrays.asList("ecu.csv", "gps.csv", "events.csv", "timing.csv", "bike-info.json", "trip.json"));
+        ok(Arrays.equals(z.get("ecu.csv"), csv.toByteArray()), "zip ecu identical to csv");
+        eq(utf(z.get("gps.csv")), TripStore.GPS_HEADER + "2003,3,1.234567,103.987654,5.0,\n");
+        eq(utf(z.get("events.csv")), TripStore.EVENTS_HEADER + "0,start,,12.50\n16,end,0,\n");
+        eq(utf(z.get("timing.csv")), "row,elapsed_ms\n1,1\n2,16\n");
+        eq(utf(z.get("bike-info.json")), TripStore.bike(t.dir()));
+        ok(utf(z.get("bike-info.json")).contains("\"startup\":\"Bike \\\"A\\\"\""), utf(z.get("bike-info.json")));
+        eq(utf(z.get("trip.json")), TripStore.metadata(t.dir()));
+        ok(utf(z.get("trip.json")).contains("\"reason\":\"Stopped \\\"by\\\" user\""), "reason escaped");
+        ok(utf(z.get("trip.json")).contains("\"counts\":{\"ecu\":2,\"gps\":1,\"events\":2}"), utf(z.get("trip.json")));
+
+        // Empty trip with GPS off: every entry present with headers only.
+        TripStore e = TripStore.open(root, 1000, false, H, "");
+        e.finish(0, "Disconnected", true, null);
+        ByteArrayOutputStream ec = new ByteArrayOutputStream();
+        TripStore.export(e.dir(), false, ec);
+        eq(utf(ec.toByteArray()), H);
+        ByteArrayOutputStream ez = new ByteArrayOutputStream();
+        TripStore.export(e.dir(), true, ez);
+        Map<String, byte[]> ze = unzip(ez.toByteArray());
+        eq(ze.size(), 6);
+        eq(utf(ze.get("ecu.csv")), H);
+        eq(utf(ze.get("gps.csv")), TripStore.GPS_HEADER);
+        eq(utf(ze.get("events.csv")), TripStore.EVENTS_HEADER);
+        eq(utf(ze.get("timing.csv")), TripStore.TIMING_HEADER);
+        ok(utf(ze.get("bike-info.json")).contains("\"startup\":null"), "null startup");
+
+        // Broken destination: export fails, trip intact.
+        for (boolean zip : new boolean[]{false, true}) {
+            boolean threw = false;
+            try { TripStore.export(t.dir(), zip, new Broken(10)); } catch (IOException ex) { threw = true; }
+            ok(threw, "broken output throws zip=" + zip);
+        }
+        eq(lines(t.dir(), "ecu").size(), 2);
+        ByteArrayOutputStream again = new ByteArrayOutputStream();
+        TripStore.export(t.dir(), false, again);
+        ok(Arrays.equals(again.toByteArray(), csv.toByteArray()), "trip intact after failed export");
+
+        // Newest first, then delete only the explicit trip.
+        TripStore late = TripStore.open(root, 3000, false, H, "");
+        late.finish(0, "x", true, null);
+        List<File> all = TripStore.list(root);
+        eq(all, Arrays.asList(late.dir(), t.dir(), e.dir()));
+        File stray = new File(root, "notes");
+        stray.mkdir();
+        new FileOutputStream(new File(stray, "keep")).close();
+        eq(TripStore.list(root).size(), 3);
+        for (File bad : new File[]{root, stray, new File(root, "trip-9")}) {
+            boolean threw = false;
+            try { TripStore.delete(bad); } catch (IOException ex) { threw = true; }
+            ok(threw && (!bad.exists() || bad.isDirectory()), "refuses non-trip " + bad.getName());
+        }
+        ok(new File(stray, "keep").exists(), "stray untouched");
+        TripStore.delete(e.dir());
+        ok(!e.dir().exists(), "deleted trip gone");
+        eq(TripStore.list(root), Arrays.asList(late.dir(), t.dir()));
+        eq(lines(t.dir(), "ecu").size(), 2);
+        eq(TripStore.list(new File(root, "missing")).size(), 0);
     }
 }

@@ -212,16 +212,90 @@ public final class TripStore {
         }
     }
 
+    /** Trip directories, newest start first. */
     public static List<File> list(File root) {
-        throw new UnsupportedOperationException();
+        List<File> out = new ArrayList<File>();
+        File[] dirs = root.listFiles();
+        if (dirs != null) for (File d : dirs) if (isTrip(d)) out.add(d);
+        Collections.sort(out, (a, b) -> {
+            long[] x = order(a), y = order(b);
+            int c = Long.compare(y[0], x[0]);
+            return c != 0 ? c : Long.compare(y[1], x[1]);
+        });
+        return out;
     }
 
+    private static long[] order(File dir) {
+        String[] p = dir.getName().substring(5).split("-");
+        try { return new long[]{Long.parseLong(p[0]), p.length > 1 ? Long.parseLong(p[1]) : 0}; }
+        catch (NumberFormatException e) { return new long[]{0, 0}; }
+    }
+
+    /** Deletes one sealed trip directory and only its own files. */
     public static void delete(File dir) throws IOException {
-        throw new UnsupportedOperationException();
+        if (!isTrip(dir)) throw new IOException("Not a trip");
+        if (new File(dir, ACTIVE).exists()) throw new IOException("Trip is still recording");
+        Set<String> own = new HashSet<String>(Arrays.asList(JOURNAL, COMMIT, START, HEADER, STARTUP, BIKE, TRIP));
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) {
+            String name = f.getName();
+            boolean mine = own.contains(name) || name.endsWith(".tmp") && own.contains(name.substring(0, name.length() - 4));
+            if (mine && f.isFile() && !f.delete()) throw new IOException("Cannot delete trip");
+        }
+        if (!dir.delete()) throw new IOException("Cannot delete trip");
     }
 
+    /** Streams the committed trip as CSV or ZIP to a caller-owned stream; the trip is never modified. */
     public static void export(File dir, boolean zip, OutputStream out) throws IOException {
-        throw new UnsupportedOperationException();
+        if (!isTrip(dir)) throw new IOException("Not a trip");
+        if (!zip) {
+            BufferedOutputStream b = new BufferedOutputStream(new Shield(out), 64 * 1024);
+            ecu(dir, b);
+            b.flush();
+            return;
+        }
+        ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new Shield(out), 64 * 1024), StandardCharsets.UTF_8);
+        z.putNextEntry(new ZipEntry("ecu.csv"));
+        ecu(dir, z);
+        z.closeEntry();
+        stream(z, "gps.csv", GPS_HEADER, dir, 1);
+        stream(z, "events.csv", EVENTS_HEADER, dir, 2);
+        z.putNextEntry(new ZipEntry("timing.csv"));
+        z.write(TIMING_HEADER.getBytes(StandardCharsets.UTF_8));
+        long[] row = {0};
+        scan(dir, 0, committed(dir), (s, ms, line) -> z.write(((++row[0]) + "," + ms + "\n").getBytes(StandardCharsets.UTF_8)));
+        z.closeEntry();
+        entry(z, "bike-info.json", bike(dir));
+        entry(z, "trip.json", metadata(dir));
+        z.finish();
+        z.flush();
+    }
+
+    /** The single ECU writer shared by the standalone CSV and the ZIP's ecu.csv. */
+    private static void ecu(File dir, OutputStream out) throws IOException {
+        String header = text(new File(dir, HEADER));
+        out.write((header == null ? "" : header).getBytes(StandardCharsets.UTF_8));
+        scan(dir, 0, committed(dir), (s, ms, line) -> out.write(line.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static void stream(ZipOutputStream z, String name, String header, File dir, int code) throws IOException {
+        z.putNextEntry(new ZipEntry(name));
+        z.write(header.getBytes(StandardCharsets.UTF_8));
+        scan(dir, code, committed(dir), (s, ms, line) -> z.write(line.getBytes(StandardCharsets.UTF_8)));
+        z.closeEntry();
+    }
+
+    private static void entry(ZipOutputStream z, String name, String text) throws IOException {
+        z.putNextEntry(new ZipEntry(name));
+        z.write(text.getBytes(StandardCharsets.UTF_8));
+        z.closeEntry();
+    }
+
+    /** Keeps the caller's stream open; the file picker owns closing it. */
+    private static final class Shield extends FilterOutputStream {
+        Shield(OutputStream out) { super(out); }
+        @Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); }
+        @Override public void close() throws IOException { flush(); }
     }
 
     public static String metadata(File dir) throws IOException {

@@ -1,5 +1,8 @@
 package local.gearlink;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 final class AnalysisCheck {
@@ -14,7 +17,16 @@ final class AnalysisCheck {
             AnalysisCheck::counterReset,
             AnalysisCheck::equalCounters,
             AnalysisCheck::unsignedCounter,
-            AnalysisCheck::insufficientDistance
+            AnalysisCheck::insufficientDistance,
+            AnalysisCheck::gpsFixes,
+            AnalysisCheck::gpsAvailability,
+            AnalysisCheck::rpmTransitions,
+            AnalysisCheck::tickGap,
+            AnalysisCheck::packetGap,
+            AnalysisCheck::initialSilence,
+            AnalysisCheck::missingRpm,
+            AnalysisCheck::sparseRpm,
+            AnalysisCheck::gapBoundary
         };
         for (Runnable test : cases) test.run();
         System.out.printf(Locale.ROOT,"%d passed in %.3fs%n",cases.length,(System.nanoTime()-start)/1e9);
@@ -120,5 +132,119 @@ final class AnalysisCheck {
         assert Double.isNaN(analysis.distanceKm());
         assert Double.isNaN(analysis.averageKmh(100));
         assert !analysis.dropout();
+    }
+
+    private static void gpsFixes() {
+        TripAnalysis analysis = new TripAnalysis();
+        assert !analysis.fix(-1, 1, 2, 8, null);
+        assert !analysis.fix(1000, Double.NaN, 2, 8, null);
+        assert !analysis.fix(1000, 91, 2, 8, null);
+        assert !analysis.fix(1000, 1, -181, 8, null);
+        assert !analysis.fix(1000, 1, Double.POSITIVE_INFINITY, 8, null);
+        assert !analysis.fix(1000, 1, 2, -0.1, null);
+        assert !analysis.fix(1000, 1, 2, Double.NaN, null);
+        assert !analysis.fix(1000, 1, 2, 8, Double.POSITIVE_INFINITY);
+        assert !analysis.fix(1000, 1, 2, 8, -2.0);
+        assert analysis.fix(0, 1, 2, 8, null);
+        assert analysis.fix(1000, 1, 2, 8, null);
+        assert !analysis.fix(1000, 3, 4, 8, 5.0);
+        assert !analysis.fix(999, 1, 2, 8, 5.0);
+        assert analysis.fix(1001, 1, 2, 8, 0.0);
+        assert analysis.fix(1002, -90, 180, 0, 1.5);
+    }
+
+    private static List<String> events(TripAnalysis analysis) {
+        List<String> emitted = new ArrayList<>();
+        analysis.events = (ms, line) -> {
+            assert line.startsWith(ms + ",");
+            emitted.add(line);
+        };
+        return emitted;
+    }
+
+    private static void gpsAvailability() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.gpsAvailable(-1, true);
+        analysis.gpsAvailable(0, false);
+        analysis.gpsAvailable(1000, false);
+        analysis.gpsAvailable(1500, true);
+        analysis.gpsAvailable(1400, false);
+        analysis.gpsAvailable(2000, true);
+        analysis.gpsAvailable(2500, false);
+        assert emitted.equals(Arrays.asList("0,gps_unavailable,,\n", "1500,gps_available,,\n",
+            "2500,gps_unavailable,,\n")) : emitted;
+    }
+
+    private static void rpmTransitions() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.ecu(0, 1, live(1200, 10, 128, 0));
+        analysis.ecu(50, 1, live(900, 3, 128, 0));
+        analysis.ecu(100, 1, live(0, 0, 128, 0));
+        analysis.ecu(150, 1, live(0, 0, 128, 0));
+        analysis.ecu(200, 1, live(1000, 6, 192, 0));
+        assert emitted.equals(Arrays.asList("100,rpm_zero,0,9.375\n", "200,rpm_positive,6,14.0625\n")) : emitted;
+    }
+
+    private static void tickGap() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.ecu(10, 1, live(1200, 0, 128, 0));
+        analysis.tick(2009);
+        assert emitted.isEmpty();
+        analysis.tick(2010);
+        analysis.tick(3000);
+        analysis.ecu(3010, 1, live(0, 0, 128, 0));
+        analysis.tick(5010);
+        assert emitted.equals(Arrays.asList("2010,signal_gap,,\n", "5010,signal_gap,,\n")) : emitted;
+    }
+
+    private static void packetGap() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.ecu(0, 1, live(1200, 0, 128, 0));
+        analysis.ecu(2000, 1, live(0, 0, 128, 0));
+        analysis.ecu(3999, 1, live(1200, 0, 128, 0));
+        assert emitted.equals(Arrays.asList("2000,signal_gap,,\n", "3999,rpm_positive,0,9.375\n")) : emitted;
+    }
+
+    private static void initialSilence() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.tick(1999);
+        assert emitted.isEmpty();
+        analysis.tick(2000);
+        analysis.ecu(4000, 1, live(0, 0, 128, 0));
+        assert emitted.equals(Arrays.asList("2000,signal_gap,,\n")) : emitted;
+    }
+
+    private static void missingRpm() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.ecu(0, 1, live(1200, 0, 128, 0));
+        analysis.ecu(100, 1, live(15001, 0, 128, 0));
+        analysis.ecu(200, 1, live(0, 0, 128, 0));
+        analysis.ecu(300, 1, new byte[32]);
+        analysis.ecu(400, 1, live(1200, 0, 128, 0));
+        assert emitted.isEmpty() : emitted;
+    }
+
+    private static void sparseRpm() {
+        TripAnalysis analysis = new TripAnalysis();
+        List<String> emitted = events(analysis);
+        analysis.ecu(0, 1, live(1200, 0, 128, 0));
+        counter(analysis, 1000, 315);
+        analysis.ecu(1500, 0xfffe, new byte[] {1});
+        analysis.ecu(2000, 1, live(0, 0, 128, 0));
+        assert emitted.isEmpty() : emitted;
+    }
+
+    private static void gapBoundary() {
+        assert !TripAnalysis.gap(-1, 2000);
+        assert !TripAnalysis.gap(10, 9);
+        assert !TripAnalysis.gap(10, 2009);
+        assert TripAnalysis.gap(10, 2010);
+        assert TripAnalysis.gap(Long.MAX_VALUE - 2000, Long.MAX_VALUE);
     }
 }

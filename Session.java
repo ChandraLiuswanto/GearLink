@@ -39,6 +39,7 @@ final class Session {
     static final long[] RETRY_MS = {2000, 4000, 8000};
     /** A recording trip ends this long after the link dropped (or after the trip started, if later). */
     static final long DROP_LIMIT_MS = 300000;
+    static final long BACKGROUND_RETRY_MS = 10000; // a failed background link is reissued at most this often
     static final String RECONNECTING = "Reconnecting…";
     static final String DISCONNECTED = "Disconnected. Reconnect when ready.";
 
@@ -68,7 +69,7 @@ final class Session {
     private int packets;
     private long deadline;
     // Reconnect state: dropAt >= 0 while a drop of `key` is being recovered; attempt counts direct retries.
-    private long dropAt = -1;
+    private long dropAt = -1, nextBackground;
     private int attempt;
     private boolean background, tripLost;
     private String[] exporting;
@@ -335,7 +336,7 @@ final class Session {
         while (attempt < RETRY_MS.length && now >= slotEnd(attempt)) attempt++;
         if (attempt < RETRY_MS.length) {
             if (now >= dropAt + RETRY_MS[attempt]) open(false, now);
-        } else {
+        } else if (now >= nextBackground) {
             open(true, now);
         }
     }
@@ -374,6 +375,7 @@ final class Session {
             stop(reason);
             return;
         }
+        if (background && access == Dashboard.Access.READY) nextBackground = elapsed.getAsLong() + BACKGROUND_RETRY_MS;
         closeAttempt();
         meter.clearLive();
         if (dropAt < 0) {

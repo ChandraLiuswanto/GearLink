@@ -197,6 +197,7 @@ public class SessionCheck {
         retrySuccess();
         tripContinuity();
         tripInBackgroundWait();
+        backgroundBackOff();
         dropLimit();
         manualControl();
         bluetoothOff();
@@ -843,6 +844,17 @@ public class SessionCheck {
         String all = lines(td, "events").toString();
         eq(all.split("bt_lost", -1).length - 1, 2);
         eq(all.split("bt_restored", -1).length - 1, 2);
+    }
+
+    static void backgroundBackOff() throws Exception {
+        Rig r = new Rig();
+        r.tickTo(r.subscribeAndDrop(BIKE) + 9000, true);
+        for (long end = r.elapsed[0] + 30_000; r.elapsed[0] < end; r.advance(250), r.s.tick()) {
+            Call c = r.transport.calls.get(r.transport.calls.size() - 1);
+            if (c.background && r.s.backgroundWait()) r.s.connection(c.link, false, false, 133);
+        }
+        long bg = r.transport.calls.stream().filter(c -> c.background).count();
+        ok(bg >= 3 && bg <= 4, "failing background link reissued every 10 s, not every tick: " + bg);
     }
 
     static void tripInBackgroundWait() throws Exception {

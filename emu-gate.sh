@@ -46,6 +46,7 @@ has(){ grep -q -- "$2" $O/$1.json; }
 $ADB logcat -c
 $ADB shell am force-stop local.gearlink; orca emulator launch local.gearlink $W --json >/dev/null; sleep 4
 alive; ok $? "app launches and stays running"
+$ADB shell dumpsys window windows | grep -A40 'local.gearlink/local.gearlink.Main' | grep -q 'KEEP_SCREEN_ON'; ok $? "keeps the screen on"
 for t in Ride Trips Data Devices; do
   ax cur; tap cur "$t"; r=$?; ax $t; $ADB exec-out screencap -p > $O/$t.png
   ok $r "tap $t tab"; alive; ok $? "$t: still running"

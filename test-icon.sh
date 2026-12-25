@@ -34,10 +34,14 @@ check() {
 contains() { grep -Eq -- "$2" <<< "$1"; }
 xml() { aapt2 dump xmltree --file "$1" "$apk"; }
 
-check 'version is 5 / 0.5' contains "$badging" "^package: name='local.gearlink' versionCode='5' versionName='0\.5' "
+check 'version is 6 / 0.5.1' contains "$badging" "^package: name='local.gearlink' versionCode='6' versionName='0\.5\.1' "
 check 'API 31 minimum' contains "$badging" "^sdkVersion:'31'$"
-expected_permissions=$'ACCESS_COARSE_LOCATION\nACCESS_FINE_LOCATION\nBLUETOOTH_CONNECT\nFOREGROUND_SERVICE\nFOREGROUND_SERVICE_CONNECTED_DEVICE\nFOREGROUND_SERVICE_LOCATION\nPOST_NOTIFICATIONS'
-actual_permissions=$(sed -n "s/^uses-permission: name='android\.permission\.\(.*\)'$/\1/p" <<< "$permissions" | sort)
+expected_permissions=""
+for n in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_CONNECT FOREGROUND_SERVICE FOREGROUND_SERVICE_CONNECTED_DEVICE FOREGROUND_SERVICE_LOCATION POST_NOTIFICATIONS; do
+    expected_permissions+="uses-permission: name='android.permission.$n'"$'\n'
+done
+expected_permissions=${expected_permissions%$'\n'}
+actual_permissions=$(grep '^uses-permission' <<< "$permissions" | sort)
 check 'exact permission set is declared' test "$actual_permissions" = "$expected_permissions"
 check 'target SDK 35' contains "$badging" "^targetSdkVersion:'35'$"
 check 'recorder service is declared' contains "$manifest" 'E: service'

@@ -16,6 +16,7 @@ final class AnalysisCheck {
             AnalysisCheck::zeroDropout,
             AnalysisCheck::counterReset,
             AnalysisCheck::equalCounters,
+            AnalysisCheck::sameMillisecondCounters,
             AnalysisCheck::unsignedCounter,
             AnalysisCheck::insufficientDistance,
             AnalysisCheck::gpsFixes,
@@ -115,6 +116,17 @@ final class AnalysisCheck {
         counter(analysis, 10_000, 315);
         assert analysis.distanceKm() == 0;
         assert analysis.averageKmh(10_000) == 0;
+    }
+
+    private static void sameMillisecondCounters() {
+        TripAnalysis analysis = new TripAnalysis();
+        // Multiple ECU records may share a receipt timestamp; their row order still matters.
+        counter(analysis, 100, 315);
+        counter(analysis, 100, 317);
+        assert analysis.distanceKm() == 0.2;
+        counter(analysis, 100, 316);
+        counter(analysis, 101, 318);
+        assert Double.isNaN(analysis.distanceKm());
     }
 
     private static void unsignedCounter() {

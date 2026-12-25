@@ -34,7 +34,7 @@ check() {
 contains() { grep -Eq -- "$2" <<< "$1"; }
 xml() { aapt2 dump xmltree --file "$1" "$apk"; }
 
-check 'version is 4 / 0.4' contains "$badging" "^package: name='local.gearlink' versionCode='4' versionName='0\.4' "
+check 'version is 5 / 0.5' contains "$badging" "^package: name='local.gearlink' versionCode='5' versionName='0\.5' "
 check 'API 31 minimum' contains "$badging" "^sdkVersion:'31'$"
 expected_permissions=$'ACCESS_COARSE_LOCATION\nACCESS_FINE_LOCATION\nBLUETOOTH_CONNECT\nFOREGROUND_SERVICE\nFOREGROUND_SERVICE_CONNECTED_DEVICE\nFOREGROUND_SERVICE_LOCATION\nPOST_NOTIFICATIONS'
 actual_permissions=$(sed -n "s/^uses-permission: name='android\.permission\.\(.*\)'$/\1/p" <<< "$permissions" | sort)
@@ -64,6 +64,7 @@ check 'splash uses the black background' contains "$table" '0x0101062c=@color/la
 check 'launch background is black' contains "$(grep -A1 'resource .* color/launch_black$' <<< "$table")" '#ff000000$'
 check 'splash icon is configured' contains "$table" '0x0101062d=@drawable/splash_mark$'
 check 'no splash branding text or image' test "$(grep -c '0x0101062f=' <<< "$table" || true)" -eq 0
+check 'splash animation duration declared' contains "$table" '0x0101062e=300$'
 splash=$(xml res/drawable/splash_mark.xml)
 check 'splash uses animated vector' contains "$splash" 'E: animated-vector'
 check 'splash targets the needle' contains "$splash" ':name\(0x[[:xdigit:]]+\)="needle"'

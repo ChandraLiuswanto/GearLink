@@ -38,7 +38,7 @@ final class DevicesTab {
             ui.text(card, host.name(key), 18, Palette.TEXT);
             String last = host.lastConnected(key);
             if (last != null) ui.text(card, last, 14, Palette.MUTED);
-            String status = active ? UiState.status(true, s.subscribed(), s.subscribed()) : "Disconnected";
+            String status = active ? UiState.status(true, s.subscribed(), !"—".equals(s.reading("RPM"))) : "Disconnected";
             ui.chip(card, status, active && s.subscribed() ? Palette.MINT : Palette.MUTED, false);
             LinearLayout buttons = ui.row();
             if (active) {

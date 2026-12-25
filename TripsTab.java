@@ -27,7 +27,7 @@ final class TripsTab {
 
     private final Host host;
     private TextView timer, rows, gpsState;
-    private boolean renderedBusy, renderedArming;
+    private boolean renderedBusy, renderedArming, renderedReconnecting;
 
     TripsTab(Host host) {
         this.host = host;
@@ -42,6 +42,7 @@ final class TripsTab {
         boolean busy = session.busy();
         renderedBusy = busy;
         renderedArming = session.arming();
+        renderedReconnecting = session.reconnecting();
 
         LinearLayout card = ui.card(page, true);
         if (!busy) {
@@ -68,6 +69,7 @@ final class TripsTab {
             gpsState = ui.text(null, session.gpsLabel(), 14, Palette.MUTED);
             head.addView(gpsState, new LinearLayout.LayoutParams(-2, -2));
             timer = ui.number(card, UiState.clock(session.duration()), 52, Palette.TEXT);
+            if (session.reconnecting()) ui.text(card, "Reconnecting…", 14, Palette.GOLD);
             rows = ui.number(card, rowsText(session.saved()), 15, Palette.MUTED);
             LinearLayout lock = ui.row();
             lock.setPadding(0, ui.dp(8), 0, ui.dp(4));
@@ -81,7 +83,7 @@ final class TripsTab {
             lock.addView(keep, new LinearLayout.LayoutParams(0, -2, 1));
             card.addView(lock, new LinearLayout.LayoutParams(-1, -2));
             if (!host.notificationsAllowed()) {
-                ui.text(card, "Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.", 14, Palette.GOLD);
+                ui.banner(card, "Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.", null, null);
             }
             ui.button(card, "Stop recording", Components.Kind.RECORD, host::startOrStop);
         }
@@ -114,7 +116,7 @@ final class TripsTab {
     void refresh() {
         Session session = host.session();
         if (session == null) return;
-        if (session.busy() != renderedBusy || session.arming() != renderedArming) {
+        if (session.busy() != renderedBusy || session.arming() != renderedArming || session.reconnecting() != renderedReconnecting) {
             host.rerender();
             return;
         }

@@ -157,7 +157,11 @@ final class TripScreen {
         else if (events.isEmpty()) ui.text(page, "No events.", 14, Palette.MUTED);
         else {
             LinearLayout list = ui.list(page);
-            for (String[] e : events) eventRow(list, e);
+            long lost = -1;
+            for (String[] e : events) {
+                if ("bt_lost".equals(e[1])) lost = parse(e[0]);
+                eventRow(list, e, lost);
+            }
         }
         int pages = (int) ((d.events + PAGE - 1) / PAGE);
         if (pages > 1) {
@@ -237,9 +241,9 @@ final class TripScreen {
         t.setPadding(0, ui.dp(12), 0, ui.dp(4));
     }
 
-    private void eventRow(LinearLayout list, String[] e) {
+    private void eventRow(LinearLayout list, String[] e, long lostMs) {
         long ms = parse(e[0]);
-        String full = TripText.event(e);
+        String full = TripText.event(e, lostMs);
         String time = UiState.clock(ms);
         String rest = full.startsWith(time + " · ") ? full.substring(time.length() + 3) : full;
         LinearLayout r = ui.row();

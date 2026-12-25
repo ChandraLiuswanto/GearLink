@@ -79,6 +79,20 @@ public class UiAuditCheck {
         assert read("res/values/themes.xml").contains("windowSplashScreenAnimationDuration") : "splash duration";
         n++;
 
+        // 8. Notification-denied note uses the banner component.
+        assert read("TripsTab.java").replaceAll("\\s+", " ").contains("ui.banner(card, \"Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.\"")
+                : "notification banner";
+        n++;
+
+        // 9. Ride caches the bike name and guards value text.
+        String ride = read("RideTab.java");
+        assert ride.contains("RideModel.NameCache") && ride.contains("RideModel.changed(") : "ride cache";
+        n++;
+
+        // 10. Devices buttons come from Dashboard.deviceActions.
+        assert read("DevicesTab.java").contains("Dashboard.deviceActions(") : "device actions";
+        n++;
+
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 

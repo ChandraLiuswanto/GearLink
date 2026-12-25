@@ -33,20 +33,23 @@ final class DevicesTab {
 
         if (d.current != null) {
             final String key = d.current;
-            boolean active = s.linked() && key.equals(s.key());
+            boolean active = (s.linked() || s.reconnecting()) && key.equals(s.key());
             LinearLayout card = ui.card(page, true);
             ui.text(card, host.name(key), 18, Palette.TEXT);
             String last = host.lastConnected(key);
             if (last != null) ui.text(card, last, 14, Palette.MUTED);
-            String status = active ? UiState.status(true, s.subscribed(), !"—".equals(s.reading("RPM"))) : "Disconnected";
-            ui.chip(card, status, active && s.subscribed() ? Palette.MINT : Palette.MUTED, false);
+            boolean reconnecting = active && s.reconnecting();
+            String status = active ? UiState.status(s.linked(), s.subscribed(), !"—".equals(s.reading("RPM")), reconnecting) : "Disconnected";
+            ui.chip(card, status, reconnecting ? Palette.GOLD : active && s.subscribed() ? Palette.MINT : Palette.MUTED, false);
             LinearLayout buttons = ui.row();
-            if (active) {
-                ui.button(buttons, "Disconnect", Components.Kind.OUTLINE, host::disconnect);
-            } else if (s.paired(key)) {
-                ui.button(buttons, Dashboard.action(false, true), Components.Kind.PRIMARY, () -> host.connect(key));
+            for (String action : Dashboard.deviceActions(active, s.paired(key))) {
+                switch (action) {
+                    case "Disconnect": ui.button(buttons, action, Components.Kind.OUTLINE, host::disconnect); break;
+                    case "Reconnect": ui.button(buttons, action, Components.Kind.PRIMARY, () -> host.connect(key)); break;
+                    case "Pair in Android": ui.button(buttons, action, Components.Kind.PRIMARY, () -> host.recover(Dashboard.Access.PAIRING)); break;
+                    default: ui.button(buttons, action, Components.Kind.DESTRUCTIVE, () -> host.confirmForget(key)); break;
+                }
             }
-            ui.button(buttons, "Forget", Components.Kind.DESTRUCTIVE, () -> host.confirmForget(key));
             card.addView(buttons, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
             ui.text(page, "No remembered bike yet. Pair it in Android Bluetooth settings, then connect below.", 14, Palette.MUTED);

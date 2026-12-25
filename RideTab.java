@@ -44,6 +44,7 @@ final class RideTab {
     private final List<Runnable> updaters = new ArrayList<>();
     private boolean customizing;
     private String shape;
+    private final RideModel.NameCache names = new RideModel.NameCache();
 
     RideTab(Host host) {
         this.host = host;
@@ -75,7 +76,15 @@ final class RideTab {
     private String status() {
         Session s = host.session();
         if (s == null) return UiState.status(false, false, false);
-        return UiState.status(s.linked(), s.subscribed(), !reading("RPM").equals("—"));
+        return UiState.status(s.linked(), s.subscribed(), !reading("RPM").equals("—"), s.reconnecting());
+    }
+
+    /** Bike name through the cache, so value refreshes make no binder call for an unchanged key. */
+    private String bikeName() {
+        Session s = host.session();
+        if (s == null) return null;
+        String key = s.key() != null ? s.key() : s.preferred();
+        return names.get(key, k -> host.bikeName());
     }
 
     /** Everything that changes the page structure rather than a value; a change triggers a rerender. */
@@ -84,7 +93,7 @@ final class RideTab {
         if (s == null) return "none";
         boolean stale = s.subscribed() && reading("RPM").equals("—");
         return customizing + "|" + status() + "|" + s.busy() + "|" + stale + "|" + host.access() + "|"
-                + host.hasSaved() + "|" + host.bikeName();
+                + host.hasSaved() + "|" + bikeName();
     }
 
     void refresh() {
@@ -100,6 +109,7 @@ final class RideTab {
 
     void render(LinearLayout page) {
         updaters.clear();
+        names.clear();
         Components ui = host.ui();
         Session s = host.session();
         if (s == null) {
@@ -116,7 +126,7 @@ final class RideTab {
         } else {
             deviceBar(page);
             if (s.busy()) recordingBar(page);
-            if (s.subscribed() && reading("RPM").equals("—"))
+            if (s.subscribed() && !s.reconnecting() && reading("RPM").equals("—"))
                 ui.banner(page, "No data from the bike for 2 seconds. Readings show — until packets return.", null, null);
             Dashboard.Access a = host.access();
             if (a != null && a != Dashboard.Access.READY) ui.banner(page, recoveryText(a), a.action, () -> host.recover(a));
@@ -154,7 +164,7 @@ final class RideTab {
 
     private static int statusColor(String status) {
         if ("Live".equals(status)) return Palette.MINT;
-        if (status.startsWith("No data")) return Palette.GOLD;
+        if (status.startsWith("No data") || status.startsWith("Reconnecting")) return Palette.GOLD;
         return Palette.MUTED;
     }
 
@@ -163,7 +173,7 @@ final class RideTab {
         LinearLayout bar = ui.row();
         bar.setBackground(ui.shape(Palette.SURFACE, 16, Palette.LINE));
         bar.setPadding(ui.dp(14), ui.dp(8), ui.dp(8), ui.dp(8));
-        String name = host.bikeName();
+        String name = bikeName();
         String label = name == null ? "No bike" : name;
         TextView t = ui.text(null, label, 16, Palette.TEXT);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -199,7 +209,7 @@ final class RideTab {
         updaters.add(() -> {
             Session s = host.session();
             String clock = UiState.clock(s == null ? 0 : s.duration());
-            time.setText(clock);
+            if (RideModel.changed(time.getText(), clock)) time.setText(clock);
             bar.setContentDescription("Recording trip, " + clock + ". Open Trips");
         });
         LinearLayout.LayoutParams lp = full();
@@ -298,7 +308,10 @@ final class RideTab {
     }
 
     private TextView bindValue(TextView t, String key) {
-        updaters.add(() -> t.setText(UiState.value(key, reading(key))));
+        updaters.add(() -> {
+            String next = UiState.value(key, reading(key));
+            if (RideModel.changed(t.getText(), next)) t.setText(next);
+        });
         return t;
     }
 
@@ -654,14 +667,14 @@ final class RideTab {
 
     private void action(LinearLayout page, Session s) {
         Components ui = host.ui();
-        if (s.linked()) {
+        if (s.linked() || s.reconnecting()) {
             if (s.busy()) {
                 TextView w = ui.text(page, "A trip is recording. Disconnecting ends it.", 13, Palette.GOLD);
                 w.setPadding(0, 0, 0, ui.dp(4));
             }
             ui.button(page, "Disconnect", Components.Kind.OUTLINE, host::disconnect);
         } else {
-            String name = host.bikeName();
+            String name = bikeName();
             String label = !host.hasSaved() ? "Choose device" : name == null ? "Connect" : "Connect to " + name;
             ui.button(page, label, Components.Kind.PRIMARY, host::connect);
         }

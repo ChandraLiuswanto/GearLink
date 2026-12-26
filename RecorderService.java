@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.bluetooth.*;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.security.SecureRandom;
 
 /**
  * Owns the one Bluetooth link, the trip writer and phone GPS. Bound for viewing; started in the
@@ -33,6 +35,7 @@ public class RecorderService extends Service {
     static final String START = "local.gearlink.START", STOP = "local.gearlink.STOP", TRIP = "trip";
     static final String BLUETOOTH = "android.permission.BLUETOOTH_CONNECT";
     static final String FINE = "android.permission.ACCESS_FINE_LOCATION", COARSE = "android.permission.ACCESS_COARSE_LOCATION";
+    private static final UUID WRITE = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
     private static final UUID SERVICE = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e"),
             NOTIFY = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e"),
             CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
@@ -49,7 +52,7 @@ public class RecorderService extends Service {
     private final Map<String, BluetoothDevice> paired = new LinkedHashMap<>();
     private final List<Runnable> listeners = new ArrayList<>();
     private BluetoothAdapter adapter;
-    private AtomicFile history, gpsFile, dashFile;
+    private AtomicFile loginFile, phoneFile, history, gpsFile, dashFile;
     private DashConfig dash = DashConfig.defaults();
     private LocationManager locations;
     private LocationListener gpsListener;
@@ -85,6 +88,8 @@ public class RecorderService extends Service {
         super.onCreate();
         root = new File(getNoBackupFilesDir(), "trips");
         history = new AtomicFile(new File(getNoBackupFilesDir(), "recent-devices"));
+        loginFile = new AtomicFile(new File(getNoBackupFilesDir(), "bike-logins"));
+        phoneFile = new AtomicFile(new File(getNoBackupFilesDir(), "phone-id"));
         gpsFile = new AtomicFile(new File(getNoBackupFilesDir(), "gps-choice"));
         dashFile = new AtomicFile(new File(getNoBackupFilesDir(), "dashboard"));
         adapter = getSystemService(BluetoothManager.class).getAdapter();
@@ -93,6 +98,16 @@ public class RecorderService extends Service {
         Recent recent;
         try { recent = Recent.parse(read(history), BluetoothAdapter::checkBluetoothAddress); }
         catch (IOException e) { recent = new Recent(new ArrayList<>()); note = "Could not read remembered devices."; }
+        List<String> loginLines, phoneLines;
+        try { loginLines = read(loginFile); } catch (IOException e) { loginLines = new ArrayList<>(); note = "Could not read the bike login."; }
+        try { phoneLines = read(phoneFile); } catch (IOException e) { phoneLines = new ArrayList<>(); note = "Could not read the bike login."; }
+        BikeLogin.Store logins = BikeLogin.Store.parse(loginLines, BluetoothAdapter::checkBluetoothAddress);
+        String phone = BikeLogin.phoneId(phoneLines, new SecureRandom());
+        if (phoneLines.isEmpty() || !phone.equals(phoneLines.get(0).trim())) {
+            AtomicFile pf = phoneFile;
+            String text = phone + "\n";
+            IO.execute(() -> { try { write(pf, text); } catch (IOException ignored) { } });
+        }
         try { gpsChoice = read(gpsFile).contains("on"); } catch (IOException ignored) { gpsChoice = false; }
         try {
             List<String> lines = read(dashFile);
@@ -101,6 +116,7 @@ public class RecorderService extends Service {
         session = new Session(System::currentTimeMillis, SystemClock::elapsedRealtime, transport, this::saveHistory,
                 (utc, gps, header, startup) -> TripStore.open(root, utc, gps, header, startup),
                 IO, ui::post, host, recent);
+        session.logins(logins, phone, this::saveLogins);
         if (note != null) session.note(note);
         synchronized (RecorderService.class) {
             if (!recovered) {
@@ -249,6 +265,17 @@ public class RecorderService extends Service {
         return true;
     }
 
+    private boolean saveLogins(List<String> lines) {
+        StringBuilder text = new StringBuilder();
+        for (String line : lines) text.append(line).append('\n');
+        AtomicFile file = loginFile;
+        IO.execute(() -> {
+            try { write(file, text.toString()); }
+            catch (IOException e) { ui.post(() -> session.note(Session.LOGIN_SAVE_FAILED)); }
+        });
+        return true;
+    }
+
     private final Session.Transport transport = new Session.Transport() {
         public Object connect(String key, boolean background) {
             BluetoothDevice bike = paired.get(key);
@@ -268,10 +295,34 @@ public class RecorderService extends Service {
             BluetoothGatt g = (BluetoothGatt) link;
             BluetoothGattDescriptor d = (BluetoothGattDescriptor) cccd;
             if (!g.setCharacteristicNotification(d.getCharacteristic(), true)) return false;
-            // The only Bluetooth write GearLink makes: enable notifications.
+            // Notification enable; the login and heartbeat go through write().
             if (android.os.Build.VERSION.SDK_INT >= 33)
                 return g.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS;
             return d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) && g.writeDescriptor(d);
+        }
+
+        public boolean mtu(Object link, int bytes) { return ((BluetoothGatt) link).requestMtu(bytes); }
+
+        @SuppressWarnings("deprecation")
+        public boolean write(Object link, byte[] value) {
+            BluetoothGatt g = (BluetoothGatt) link;
+            BluetoothGattService service = g.getService(SERVICE);
+            BluetoothGattCharacteristic c = service == null ? null : service.getCharacteristic(WRITE);
+            if (c == null) return false;
+            if (android.os.Build.VERSION.SDK_INT >= 33)
+                return g.writeCharacteristic(c, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS;
+            c.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            c.setValue(value);
+            return g.writeCharacteristic(c);
+        }
+
+        public void after(long ms, Runnable r) { ui.postDelayed(r, ms); }
+
+        public int battery() {
+            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (b == null) return -1;
+            int level = b.getIntExtra("level", -1), scale = b.getIntExtra("scale", -1);
+            return level > 0 && scale > 0 ? level * 100 / scale : -1;
         }
 
         public void close(Object link) { ((BluetoothGatt) link).close(); }
@@ -284,6 +335,15 @@ public class RecorderService extends Service {
 
         @Override public void onServicesDiscovered(BluetoothGatt g, int code) {
             ui.post(() -> session.services(g, code == BluetoothGatt.GATT_SUCCESS, code));
+        }
+
+        @Override public void onMtuChanged(BluetoothGatt g, int mtu, int status) {
+            ui.post(() -> session.mtu(g, mtu, status == BluetoothGatt.GATT_SUCCESS));
+        }
+
+        @Override public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
+            if (!WRITE.equals(c.getUuid())) return;
+            ui.post(() -> session.written(g, status == BluetoothGatt.GATT_SUCCESS, status));
         }
 
         @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int code) {

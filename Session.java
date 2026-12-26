@@ -499,7 +499,8 @@ final class Session {
             if (link == null) return;
         }
         if (reply >= 0 && !telemetry) return; // a login reply alone is not a packet
-        if (loggingIn) return; // a fragment while logging in
+        // With a login, only complete telemetry records count: a fragment (maybe half a login reply) never does.
+        if ((loggingIn || loggedIn) && !telemetry) return;
         packets++;
         if (packets == 1) {
             needsLogin = false;

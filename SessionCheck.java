@@ -289,6 +289,7 @@ public class SessionCheck {
         tripLinkedOnly();
         telemetryBeforeMtu();
         rejectWithTelemetry();
+        splitReplyAfterAccept();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -1849,5 +1850,35 @@ public class SessionCheck {
             r.tickTo(r.elapsed[0] + 60_000, false);
             eq(r.transport.calls.size(), calls);
         }
+    }
+
+    /** qj9: after acceptance, login-reply bytes (whole or split) never count as telemetry or stop the silence check. */
+    static void splitReplyAfterAccept() throws Exception {
+        for (int v = 0; v < 2; v++) {
+            Rig r = new Rig().withLogin();
+            Object link = r.loginSent();
+            r.reply(link, 1);
+            long acc = r.elapsed[0];
+            if (v == 0) {
+                r.s.data(link, new byte[]{0x5A, 0x01, 0x7F, 0x01});
+                r.s.data(link, new byte[]{0x01, 0x01, 0x00, 0x23});
+            } else {
+                r.reply(link, 1);
+            }
+            eq(r.s.packets(), 0);
+            eq(r.s.message(), "Connected · waiting for data");
+            r.tickTo(acc + Session.SILENT_MS, false);
+            ok(r.s.reconnecting(), "variant " + v + ": silence drop still fires");
+        }
+        // Real telemetry split across notifications still counts once complete.
+        Rig t = new Rig().withLogin();
+        Object tl = t.loginSent();
+        t.reply(tl, 1);
+        byte[] f = frame(1, engine(1500, 20, 191, 64));
+        t.s.data(tl, Arrays.copyOfRange(f, 0, 10));
+        eq(t.s.packets(), 0);
+        t.s.data(tl, Arrays.copyOfRange(f, 10, f.length));
+        eq(t.s.packets(), 1);
+        eq(t.s.message(), "Connected · receiving telemetry");
     }
 }

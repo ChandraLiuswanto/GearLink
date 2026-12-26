@@ -34,7 +34,7 @@ Prior art (all four send the same login; all four keep sending a periodic frame 
 - Build on `main` at `72e9e84` (v0.5.1). Version becomes 0.6, code 7. Keep Java and native Android Views, min SDK 31, target SDK 35, package `local.gearlink`, the same signing key, Palette colours and Components only (no raw colours outside `Palette.java`), 48 dp touch targets, status words alongside colour, tabular figures.
 - **Permissions:** exactly the current seven plus `android.permission.CAMERA`, with `<uses-feature android:name="android.hardware.camera" android:required="false"/>`. Camera permission is requested only when the user taps Scan QR code.
 - **Third-party code:** ZXing core 3.5.3 (Apache-2.0) vendored as source under `third_party/zxing/`, limited to the root package, `common` (and its subpackages) and `qrcode` (decoder and encoder). Its `LICENSE` and a `NOTICE` line ship in the repo. `build.sh` compiles it with the production sources; it must build with `javac --release 8`. No other libraries.
-- **Workers:** Opus and Sonnet only, as in v0.5.1. No Astra, SoL or Lucif, including as fallbacks. (My call, carried over from the last run's project rule.)
+- **Workers:** Opus, Sonnet, Astra (GPT-6 Astra) and Sol (GPT-6.1 Sol), per the git-gud routing table. No Lucif, including as a fallback. (User decision 2026-12-26 15:13: "enable astra and sol".)
 - Synthetic test data only: no real QR text, passkey, unit ID or VIN in tests, logs, commits or docs.
 - Existing checks stay green. The final gate remains `bash build.sh && bash test-icon.sh && bash emu-gate.sh`.
 
@@ -123,3 +123,4 @@ These are my calls unless marked as the user's.
 - 2026-12-26 14:59 WIB: Revised: add Motoron's 0xA6 heartbeat, YSCCU_ names, labelled bike-code formats and prior-art sources
 - 2026-12-26 14:59 WIB: Waiting approval
 - 2026-12-26 15:01 WIB: Approved
+- 2026-12-26 15:13 WIB: Revised: workers may use Astra and Sol (user); status stays Approved

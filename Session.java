@@ -19,7 +19,17 @@ final class Session {
         Object descriptor(Object link);
         boolean enable(Object link, Object cccd);
         void close(Object link);
+        /** Requests a larger ATT MTU; false when the request could not be sent. */
+        boolean mtu(Object link, int bytes);
+        /** Writes one chunk to the bike's write characteristic; false when it could not be sent now. */
+        boolean write(Object link, byte[] value);
+        /** Runs {@code r} on the session thread after {@code ms}. */
+        void after(long ms, Runnable r);
+        /** Phone battery 0–100, or -1 when unknown. */
+        int battery();
     }
+
+    interface LoginFile { boolean save(List<String> lines); }
 
     interface History { boolean save(List<String> keys); }
 
@@ -42,6 +52,14 @@ final class Session {
     static final long BACKGROUND_RETRY_MS = 10000; // a failed background link is reissued at most this often
     static final String RECONNECTING = "Reconnecting…";
     static final String DISCONNECTED = "Disconnected. Reconnect when ready.";
+    static final long LOGIN_MS = 6000, BEAT_MS = 1000, WRITE_RETRY_MS = 50;
+    static final int MTU = 512, WRITE_RETRIES = 20, BEAT_QUEUE = 4;
+    static final String LOGGING_IN = "Logging in…";
+    static final String LOGIN_REJECTED = "The bike rejected the login. Check Bike login in Devices.";
+    static final String LOGIN_TRIP_REASON = "Login rejected";
+    static final String LOGIN_NO_ANSWER = "The bike didn't answer the login.";
+    static final String NEEDS_LOGIN = "The bike sent no data. It may need its login.";
+    static final String LOGIN_SAVE_FAILED = "Could not save the bike login. Try again.";
 
     /**
      * Set by a manual Disconnect and cleared only by Connect or a new process. Static so it survives the
@@ -73,6 +91,15 @@ final class Session {
     private int attempt;
     private boolean background, tripLost;
     private String[] exporting;
+
+    // Bike login (v0.6): the login frame and heartbeats go out through one write queue.
+    private BikeLogin.Store logins;
+    private String phoneId;
+    private LoginFile loginFile;
+    private boolean loggingIn, loggedIn, mtuPending, needsLogin, writing, retryPending, tripLinked;
+    private int chunk = 20, inflight, writeOffset, retries, beatCounter;
+    private long nextBeat;
+    private final ArrayDeque<byte[]> writes = new ArrayDeque<byte[]>();
 
     // Trip state. tripGeneration identifies one Start; stale callbacks carry an older value.
     private int tripGeneration;
@@ -139,6 +166,33 @@ final class Session {
 
     String reading(String field) {
         return Dashboard.reading(subscribed, meter.fresh(field, elapsed.getAsLong()));
+    }
+
+    // ---- bike login ----
+
+    void logins(BikeLogin.Store store, String phoneId, LoginFile file) {
+        this.logins = store;
+        this.phoneId = phoneId;
+        this.loginFile = file;
+    }
+
+    BikeLogin.Credentials login(String k) { return logins == null || k == null ? null : logins.get(k); }
+    boolean loggingIn() { return loggingIn; }
+    /** The bike stayed silent and has no saved login. */
+    boolean needsLogin() { return needsLogin && login(key) == null; }
+
+    /** Saves a login; saving the connected bike's login reconnects once to use it. */
+    boolean saveLogin(String k, BikeLogin.Credentials c) {
+        if (logins == null || loginFile == null || k == null || c == null) return false;
+        logins.put(k, c);
+        if (k.equals(key)) needsLogin = false;
+        if (!loginFile.save(logins.lines())) {
+            note(LOGIN_SAVE_FAILED);
+            return false;
+        }
+        if (k.equals(key) && (link != null || reconnecting())) drop("Bike login changed");
+        else host.changed();
+        return true;
     }
 
     void note(String text) {
@@ -233,6 +287,9 @@ final class Session {
 
     /** Forgets a remembered bike; forgetting the current one stops the link and any reconnecting. */
     void forget(String k) {
+        if (logins != null && k != null && logins.remove(k) && loginFile != null && !loginFile.save(logins.lines())) {
+            message = LOGIN_SAVE_FAILED;
+        }
         recent.forget(k);
         boolean saved = history.save(recent.lines());
         if (k != null && k.equals(key)) stop("Bike forgotten.");
@@ -277,6 +334,35 @@ final class Session {
         pending = null;
         subscribed = true;
         long now = elapsed.getAsLong();
+        BikeLogin.Credentials c = login(key);
+        boolean login = c != null && phoneId != null;
+        if (login) {
+            // linked() waits for acceptance: login time counts toward the drop limit and no-answer stays one drop.
+            loggingIn = true;
+            message = LOGGING_IN;
+            deadline = now + LOGIN_MS;
+            chunk = 20;
+        } else {
+            linked(now);
+            deadline = now + SILENT_MS;
+            message = "Connected · waiting for data";
+        }
+        recent.subscription(key, true, wall.getAsLong());
+        if (!history.save(recent.lines())) message = "Could not save remembered devices. Try again.";
+        if (login) {
+            try {
+                mtuPending = transport.mtu(link, MTU);
+            } catch (SecurityException e) {
+                stop("Nearby devices permission required.");
+                return;
+            }
+            if (!mtuPending) queue(BikeLogin.loginFrame(c, phoneId));
+        }
+        host.changed();
+    }
+
+    /** The link is usable: ends reconnect state and restores the trip's Bluetooth link. */
+    private void linked(long now) {
         if (dropAt >= 0) packets = 0;
         cancelReconnect();
         if (tripLost && store != null) {
@@ -285,18 +371,128 @@ final class Session {
             offer("events", ms, ms + ",bt_restored,,\n");
         }
         tripLost = false;
-        deadline = now + SILENT_MS;
+        if (store != null) tripLinked = true;
+    }
+
+    void mtu(Object g, int mtu, boolean success) {
+        if (!Dashboard.current(link, g) || !mtuPending) return;
+        mtuPending = false;
+        chunk = success ? Math.max(20, mtu - 3) : 20;
+        BikeLogin.Credentials c = login(key);
+        if (c != null && phoneId != null) queue(BikeLogin.loginFrame(c, phoneId));
+    }
+
+    void written(Object g, boolean success, int code) {
+        if (!Dashboard.current(link, g) || !writing) return;
+        writing = false;
+        if (!success) {
+            if (loggingIn) {
+                drop("Login write failed · GATT " + code);
+                return;
+            }
+            writes.poll();
+            writeOffset = 0;
+            pump();
+            return;
+        }
+        writeOffset += inflight;
+        byte[] head = writes.peek();
+        if (head == null || writeOffset >= head.length) {
+            writes.poll();
+            writeOffset = 0;
+        }
+        pump();
+    }
+
+    private void queue(byte[] f) {
+        writes.add(f);
+        pump();
+    }
+
+    /** Sends the next chunk of the head frame; refused writes retry every WRITE_RETRY_MS. */
+    private void pump() {
+        if (writing || retryPending || writes.isEmpty() || link == null) return;
+        byte[] head = writes.peek();
+        int n = Math.min(chunk, head.length - writeOffset);
+        byte[] part = Arrays.copyOfRange(head, writeOffset, writeOffset + n);
+        boolean sent;
+        try {
+            sent = transport.write(link, part);
+        } catch (SecurityException e) {
+            stop("Nearby devices permission required.");
+            return;
+        }
+        if (sent) {
+            writing = true;
+            inflight = part.length;
+            retries = 0;
+        } else if (++retries > WRITE_RETRIES) {
+            drop(loggingIn ? LOGIN_NO_ANSWER : "Bluetooth write failed.");
+        } else {
+            retryPending = true;
+            final Object l = link;
+            transport.after(WRITE_RETRY_MS, () -> {
+                if (l == link) {
+                    retryPending = false;
+                    pump();
+                }
+            });
+        }
+    }
+
+    private void accept() {
+        loggingIn = false;
+        loggedIn = true;
+        long now = elapsed.getAsLong();
+        linked(now);
         message = "Connected · waiting for data";
-        recent.subscription(key, true, wall.getAsLong());
-        if (!history.save(recent.lines())) message = "Could not save remembered devices. Try again.";
+        deadline = now + SILENT_MS;
+        beatCounter = 0;
+        nextBeat = now;
+        beat(now);
+        host.changed();
+    }
+
+    /** Queues one heartbeat pair unless the queue is full; a skipped tick does not use a counter value. */
+    private void beat(long now) {
+        if (writes.size() <= BEAT_QUEUE - 2) {
+            int c = beatCounter;
+            beatCounter = (beatCounter + 1) & 0xFF;
+            queue(BikeLogin.heartbeatA(wall.getAsLong(), TimeZone.getDefault(), transport.battery(), c));
+            queue(BikeLogin.heartbeatB(c));
+        }
+        nextBeat += BEAT_MS;
+        if (nextBeat <= now) nextBeat = now + BEAT_MS;
+    }
+
+    /** The bike refused the login: stop like a manual Disconnect so it is not retried in a loop. */
+    private void reject() {
+        endTrip(LOGIN_TRIP_REASON, true);
+        manualOff = true;
+        cancelReconnect();
+        closeLink();
+        message = LOGIN_REJECTED;
         host.changed();
     }
 
     void data(Object g, byte[] bytes) {
         if (!Dashboard.current(link, g) || !subscribed) return;
+        int before = meter.records;
         meter.feed(bytes);
+        int reply = meter.takeLoginReply();
+        boolean telemetry = meter.records > before;
+        if (loggingIn) {
+            if (reply == 1 || telemetry) accept();
+            else if (reply >= 0) {
+                reject();
+                return;
+            }
+        }
+        if (reply >= 0 && !telemetry) return; // a login reply alone is not a packet
+        if (loggingIn) return; // a fragment while logging in
         packets++;
         if (packets == 1) {
+            needsLogin = false;
             message = "Connected · receiving telemetry";
             host.changed();
         }
@@ -307,7 +503,12 @@ final class Session {
         long now = elapsed.getAsLong();
         if (reconnecting()) retry(now);
         else if (link != null && !subscribed && now >= deadline) drop("Connection timed out. Check ignition and retry.");
-        else if (subscribed && packets == 0 && now >= deadline) drop("No telemetry received. Check ignition and retry.");
+        else if (loggingIn && now >= deadline) drop(LOGIN_NO_ANSWER);
+        else if (subscribed && packets == 0 && now >= deadline) {
+            if (login(key) == null) needsLogin = true;
+            drop("No telemetry received. Check ignition and retry.");
+        }
+        if (loggedIn && link != null && subscribed && now >= nextBeat) beat(now);
         if (store != null && dropAt >= 0 && now - Math.max(dropAt, origin) >= DROP_LIMIT_MS) {
             endTrip("Disconnected", true); // reconnecting continues without a trip
             host.changed();
@@ -383,13 +584,14 @@ final class Session {
             dropAt = now;
             attempt = 0;
             message = RECONNECTING;
-            if (store != null) {
+            if (store != null && tripLinked) { // #17: no bt_lost before the trip's first subscription
                 long ms = Math.max(0, now - origin);
                 analysis.tick(ms); // keep a due signal_gap ahead of bt_lost
                 tripLost = true;
                 offer("events", ms, ms + ",bt_lost,,\n");
             }
         }
+        if (LOGIN_NO_ANSWER.equals(reason)) message = LOGIN_NO_ANSWER + " " + RECONNECTING;
         host.changed();
     }
 
@@ -414,6 +616,7 @@ final class Session {
         pending = null;
         subscribed = false;
         background = false;
+        clearWrites();
         if (old != null) try { transport.close(old); } catch (SecurityException ignored) { }
     }
 
@@ -423,8 +626,16 @@ final class Session {
         key = null;
         pending = null;
         subscribed = false;
+        needsLogin = false;
+        clearWrites();
         meter.clearLive();
         if (old != null) try { transport.close(old); } catch (SecurityException ignored) { }
+    }
+
+    private void clearWrites() {
+        writes.clear();
+        writing = retryPending = loggingIn = loggedIn = mtuPending = false;
+        writeOffset = inflight = retries = 0;
     }
 
     // ---- rolling export (v0.3 live buffer) ----
@@ -492,6 +703,7 @@ final class Session {
             return;
         }
         store = s;
+        tripLinked = attach && subscribed;
         origin = elapsed.getAsLong();
         analysis = new TripAnalysis();
         analysis.events = (ms, line) -> offer("events", ms, line);
@@ -559,6 +771,7 @@ final class Session {
         TripStore s = store;
         if (s == null) return;
         store = null;
+        tripLinked = false;
         meter.sink = null;
         long ms = Math.max(0, elapsed.getAsLong() - origin);
         TripAnalysis a = analysis;

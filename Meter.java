@@ -77,6 +77,9 @@ class Meter {
     final Map<String,Long> seen=new HashMap<>();
     static final String header="unix_ms,record_id,raw_hex,experimental_readings\n";
     int dropped,frames;
+    /** Records stored by {@link #feed}; a bike login reply is not a record. */
+    int records;
+    private int loginReply=-1;
     static int u(byte[] a,int i){return a[i]&255;}
     static int word(byte[] a,int i){return 256*u(a,i)+u(a,i+1);}
     private static long dword(byte[] a, int i) { return word(a, i) * 65536L + word(a, i + 2); }
@@ -173,6 +176,14 @@ class Meter {
         live.clear();
         seen.clear();
         buf = new byte[0];
+        loginReply = -1;
+    }
+
+    /** First data byte of the last 0x5A/0x7F01 login reply consumed (0 if empty), or -1; resets to -1. */
+    int takeLoginReply() {
+        int r = loginReply;
+        loginReply = -1;
+        return r;
     }
 
     boolean start(int x){
@@ -191,7 +202,12 @@ class Meter {
             if(j!=count||p+2>buf.length)continue;
             int sum=0;for(int k=i;k<p+2;k++)sum+=buf[k];if((sum&255)!=0)continue;
             frames++;
-            for(int k=i+2;k<p;){int end=k+3+u(buf,k+2);int value=record(word(buf,k),Arrays.copyOfRange(buf,k+3,end));if(value>=0)latest=value;k=end;}
+            for(int k=i+2;k<p;){
+                int len=u(buf,k+2),end=k+3+len,id=word(buf,k);
+                if(u(buf,i)==0x5a&&id==0x7f01){loginReply=len>0?u(buf,k+3):0;k=end;continue;}
+                records++;
+                int value=record(id,Arrays.copyOfRange(buf,k+3,end));if(value>=0)latest=value;k=end;
+            }
             buf=Arrays.copyOfRange(buf,p+2,buf.length);i=-1;
         }
         return latest;

@@ -10,6 +10,8 @@ import java.util.concurrent.Executor;
 public class SessionCheck {
     static int n;
     static final String BIKE = "00:11:22:33:44:55", OTHER = "66:77:88:99:AA:BB";
+    static final String UNIT = "0A1B2C3D4E5F60", PASSKEY = "123456", PHONE = "0123456789abcdef0123456789abcdef";
+    static final BikeLogin.Credentials CREDS = new BikeLogin.Credentials(UNIT, PASSKEY);
 
     static void ok(boolean c, String what) { if (!c) throw new AssertionError(what); n++; }
     static void eq(Object a, Object b) { if (!String.valueOf(a).equals(String.valueOf(b))) throw new AssertionError(a + " != " + b); n++; }
@@ -79,6 +81,23 @@ public class SessionCheck {
         public boolean enable(Object link, Object cccd) { enables++; return !enableFails; }
         public void close(Object link) { closed.add(link); }
         Object last() { return links.get(links.size() - 1); }
+        // v0.6 bike login: every accepted write, MTU requests and scheduled retries on the fake clock.
+        final List<byte[]> writes = new ArrayList<byte[]>();
+        final List<Object> writeLinks = new ArrayList<Object>();
+        boolean mtuRefused, writeRefused;
+        int writeRefusals, mtuCalls, battery = 85;
+        final List<long[]> due = new ArrayList<long[]>();
+        final List<Runnable> scheduled = new ArrayList<Runnable>();
+        public boolean mtu(Object link, int bytes) { mtuCalls++; return !mtuRefused; }
+        public boolean write(Object link, byte[] value) {
+            if (writeRefused) return false;
+            if (writeRefusals > 0) { writeRefusals--; return false; }
+            writes.add(value.clone());
+            writeLinks.add(link);
+            return true;
+        }
+        public void after(long ms, Runnable r) { due.add(new long[]{clock[0] + ms}); scheduled.add(r); }
+        public int battery() { return battery; }
     }
 
     static final class Host implements Session.Host {
@@ -122,6 +141,50 @@ public class SessionCheck {
         }
 
         void advance(long ms) { wall[0] += ms; elapsed[0] += ms; }
+
+        final List<List<String>> loginSaves = new ArrayList<List<String>>();
+        boolean loginSaveFails, autoAck;
+        int acked;
+
+        /** Installs a login store holding the synthetic login for BIKE. */
+        Rig withLogin() { return logins(Arrays.asList(BIKE + "," + UNIT + "," + PASSKEY)); }
+
+        Rig logins(List<String> lines) {
+            s.logins(BikeLogin.Store.parse(lines, m -> true), PHONE, l -> { loginSaves.add(l); return !loginSaveFails; });
+            return this;
+        }
+
+        /** Runs due {@code after} callbacks and, with autoAck, acknowledges every accepted write. */
+        void runDue() {
+            boolean ran = true;
+            while (ran) {
+                ran = false;
+                for (int i = 0; i < transport.due.size(); i++) {
+                    if (transport.due.get(i)[0] <= elapsed[0]) {
+                        transport.due.remove(i);
+                        transport.scheduled.remove(i).run();
+                        ran = true;
+                        break;
+                    }
+                }
+                if (!ran && autoAck && acked < transport.writes.size()) {
+                    s.written(transport.writeLinks.get(acked++), true, 0);
+                    ran = true;
+                }
+            }
+        }
+
+        void ack(Object link, int n) { for (int i = 0; i < n; i++) s.written(link, true, 0); }
+
+        void reply(Object link, int flag) { s.data(link, BikeLogin.frame(0x5A, 0x7F01, new byte[]{(byte) flag}, 0)); }
+
+        /** Subscribes BIKE with its login, answers the MTU request and acknowledges the login frame. */
+        Object loginSent() {
+            Object link = subscribe(BIKE);
+            s.mtu(link, 247, true);
+            ack(link, 1);
+            return link;
+        }
         void drain() { while (!queued.isEmpty()) queued.poll().run(); }
 
         Object subscribe(String key) {
@@ -146,6 +209,7 @@ public class SessionCheck {
         void tickTo(long until, boolean failDirect) {
             while (elapsed[0] < until) {
                 advance(Math.min(250, until - elapsed[0]));
+                runDue();
                 int before = transport.calls.size();
                 s.tick();
                 if (failDirect) for (int i = before; i < transport.calls.size(); i++) {
@@ -153,6 +217,7 @@ public class SessionCheck {
                     if (!c.background) s.connection(c.link, false, false, 133);
                 }
             }
+            runDue();
         }
 
         List<Call> callsSince(int from) { return transport.calls.subList(from, transport.calls.size()); }
@@ -208,6 +273,20 @@ public class SessionCheck {
         armingStopDeletes();
         gpsWithoutAccuracy();
         gpsStale();
+        loginFlow();
+        loginAccept();
+        loginReject();
+        loginNoAnswer();
+        loginReplyNotRecorded();
+        noLogin();
+        heartbeat();
+        writeRefused();
+        writeFailed();
+        loginStale();
+        saveLogin();
+        loginDropLimit();
+        splitReply();
+        tripLinkedOnly();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -1331,5 +1410,394 @@ public class SessionCheck {
         twice.result(false, t + 6);
         eq(twice.take(true, true, t + 7), OTHER);
         ok(twice.take(true, true, t + 8) == null, "only one start");
+    }
+
+    // ---- v0.6 bike login ----
+
+    static int u(byte[] b, int i) { return b[i] & 255; }
+
+    static boolean starts(byte[] f, int... head) {
+        if (f.length < head.length) return false;
+        for (int i = 0; i < head.length; i++) if (u(f, i) != head[i]) return false;
+        return true;
+    }
+
+    /** Heartbeat frames of one kind (0x8A or 0x8B) among the accepted writes. */
+    static List<byte[]> beats(Rig r, int lo) {
+        List<byte[]> out = new ArrayList<byte[]>();
+        for (byte[] w : r.transport.writes) if (starts(w, 0xA6, 0x01, 0x05, lo)) out.add(w);
+        return out;
+    }
+
+    static byte[] concat(List<byte[]> parts) {
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        for (byte[] p : parts) o.write(p, 0, p.length);
+        return o.toByteArray();
+    }
+
+    static void loginFlow() throws Exception {
+        byte[] login = BikeLogin.loginFrame(CREDS, PHONE);
+        eq(login.length, 60);
+        Rig r = new Rig().withLogin();
+        Object link = r.subscribe(BIKE);
+        eq(r.transport.mtuCalls, 1);
+        eq(r.s.message(), Session.LOGGING_IN);
+        ok(r.s.loggingIn() && r.transport.writes.isEmpty(), "waits for the MTU answer");
+        r.s.mtu(link, 247, true);
+        eq(r.transport.writes.size(), 1);
+        ok(Arrays.equals(r.transport.writes.get(0), login), "whole login in one write");
+        r.ack(link, 1);
+        r.tickTo(r.elapsed[0] + 3000, false);
+        eq(r.transport.writes.size(), 1); // no heartbeat before acceptance
+        // MTU 23: three 20-byte chunks, each after the previous acknowledgement.
+        Rig m = new Rig().withLogin();
+        Object ml = m.subscribe(BIKE);
+        m.s.mtu(ml, 23, true);
+        eq(m.transport.writes.size(), 1);
+        m.ack(ml, 1);
+        eq(m.transport.writes.size(), 2);
+        m.ack(ml, 1);
+        eq(m.transport.writes.size(), 3);
+        for (byte[] w : m.transport.writes) eq(w.length, 20);
+        ok(Arrays.equals(concat(m.transport.writes), login), "chunks rebuild the login");
+        // MTU request refused: 20-byte chunks start at once; a late MTU answer is ignored.
+        Rig f = new Rig().withLogin();
+        f.transport.mtuRefused = true;
+        Object fl = f.subscribe(BIKE);
+        eq(f.transport.writes.size(), 1);
+        eq(f.transport.writes.get(0).length, 20);
+        f.s.mtu(fl, 247, true);
+        eq(f.transport.writes.size(), 1);
+        // MTU change failed: 20-byte chunks.
+        Rig z = new Rig().withLogin();
+        Object zl = z.subscribe(BIKE);
+        z.s.mtu(zl, 0, false);
+        eq(z.transport.writes.get(0).length, 20);
+    }
+
+    static void loginAccept() throws Exception {
+        Rig r = new Rig().withLogin();
+        Object link = r.loginSent();
+        r.reply(link, 1);
+        eq(r.s.message(), "Connected · waiting for data");
+        ok(!r.s.loggingIn(), "logged in");
+        eq(r.transport.writes.size(), 2);
+        byte[] a = r.transport.writes.get(1);
+        ok(starts(a, 0xA6, 0x01, 0x05, 0x8A, 0x08), "heartbeat A");
+        eq(a.length, 15);
+        eq(u(a, 12), 0xAA);
+        eq(u(a, 13), 0);
+        r.ack(link, 1);
+        byte[] b = r.transport.writes.get(2);
+        ok(starts(b, 0xA6, 0x01, 0x05, 0x8B, 0x02), "heartbeat B");
+        eq(u(b, 7), 0);
+        // Telemetry before the reply accepts and counts as a packet.
+        Rig t = new Rig().withLogin();
+        Object tl = t.loginSent();
+        t.feed(tl, 1, engine(1500, 20, 191, 64));
+        ok(!t.s.loggingIn(), "accepted by telemetry");
+        eq(t.s.packets(), 1);
+        eq(t.s.message(), "Connected · receiving telemetry");
+    }
+
+    static void loginReject() throws Exception {
+        Rig r = new Rig().withLogin();
+        ok(r.s.startTrip(BIKE, false), "trip");
+        Object link = r.transport.last();
+        r.succeed(link);
+        r.s.mtu(link, 247, true);
+        r.ack(link, 1);
+        File dir = r.s.trip().dir();
+        r.reply(link, 0);
+        eq(r.s.message(), Session.LOGIN_REJECTED);
+        ok(r.transport.closed.contains(link) && !r.s.linked() && !r.s.recording(), "closed and trip ended");
+        eq(r.host.reason, "Login rejected");
+        ok(TripStore.metadata(dir).contains("\"reason\":\"Login rejected\""), TripStore.metadata(dir));
+        int calls = r.transport.calls.size();
+        r.tickTo(r.elapsed[0] + 60_000, false);
+        eq(r.transport.calls.size(), calls);
+        ok(r.s.connect(BIKE), "connect again");
+        eq(r.transport.calls.size(), calls + 1);
+    }
+
+    static void loginNoAnswer() throws Exception {
+        Rig r = new Rig().withLogin();
+        Object link = r.subscribe(BIKE);
+        long sub = r.elapsed[0];
+        r.s.mtu(link, 247, true);
+        r.ack(link, 1);
+        r.tickTo(sub + 5_999, false);
+        ok(r.s.loggingIn() && !r.s.reconnecting(), "still logging in");
+        r.tickTo(sub + 6_000, false);
+        eq(r.s.message(), Session.LOGIN_NO_ANSWER + " " + Session.RECONNECTING);
+        ok(r.s.reconnecting(), "reconnecting");
+        int calls = r.transport.calls.size();
+        long dropT = r.elapsed[0];
+        r.tickTo(dropT + 1_999, false);
+        eq(r.transport.calls.size(), calls);
+        r.tickTo(dropT + 2_000, false);
+        eq(r.transport.calls.size(), calls + 1);
+        eq(r.transport.calls.get(calls).at, dropT + 2_000);
+    }
+
+    static void loginReplyNotRecorded() throws Exception {
+        Rig r = new Rig().withLogin();
+        ok(r.s.startTrip(BIKE, false), "trip");
+        Object link = r.transport.last();
+        r.succeed(link);
+        r.s.mtu(link, 247, true);
+        r.ack(link, 1);
+        File dir = r.s.trip().dir();
+        int rows = r.s.meter.rows.size();
+        r.reply(link, 1);
+        eq(r.s.meter.rows.size(), rows);
+        eq(r.s.packets(), 0);
+        r.reply(link, 1);
+        eq(r.s.meter.rows.size(), rows);
+        eq(r.s.packets(), 0);
+        r.advance(14);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        eq(r.s.packets(), 1);
+        eq(r.s.meter.rows.size(), rows + 1);
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        eq(lines(dir, "ecu").size(), 1);
+    }
+
+    static void noLogin() throws Exception {
+        Rig r = new Rig().logins(Collections.<String>emptyList());
+        r.subscribe(BIKE);
+        long sub = r.elapsed[0];
+        ok(r.transport.writes.isEmpty() && r.transport.mtuCalls == 0, "no bike writes without a login");
+        eq(r.s.message(), "Connected · waiting for data");
+        ok(!r.s.needsLogin(), "not yet");
+        r.tickTo(sub + Session.SILENT_MS, false);
+        ok(r.s.reconnecting() && r.s.needsLogin(), "silent bike may need its login");
+        ok(r.s.saveLogin(BIKE, CREDS), "saved");
+        ok(!r.s.needsLogin(), "login saved");
+        // Telemetry clears it (no login store at all).
+        Rig t = new Rig();
+        t.subscribe(BIKE);
+        t.tickTo(t.elapsed[0] + Session.SILENT_MS, false);
+        ok(t.s.needsLogin() && t.s.login(BIKE) == null, "needs login");
+        long d = t.elapsed[0];
+        t.tickTo(d + 2000, false);
+        Object next = t.transport.last();
+        t.succeed(next);
+        t.feed(next, 1, engine(1200, 5, 191, 20));
+        ok(!t.s.needsLogin(), "telemetry clears it");
+        ok(!t.s.saveLogin(BIKE, CREDS), "no store, no save");
+    }
+
+    static void heartbeat() throws Exception {
+        Rig r = new Rig().withLogin();
+        r.autoAck = true;
+        Object link = r.subscribe(BIKE);
+        r.s.mtu(link, 247, true);
+        r.runDue();
+        r.reply(link, 1);
+        long acc = r.elapsed[0];
+        r.runDue();
+        r.tickTo(acc + 3_000, false);
+        List<byte[]> as = beats(r, 0x8A), bs = beats(r, 0x8B);
+        eq(as.size(), 4);
+        eq(bs.size(), 4);
+        for (int i = 0; i < 4; i++) { eq(u(as.get(i), 13), i); eq(u(bs.get(i), 7), i); }
+        r.feed(link, 1, engine(1200, 5, 191, 20)); // keeps the no-telemetry check quiet
+        r.tickTo(acc + 256_000, false);
+        as = beats(r, 0x8A);
+        eq(as.size(), 257);
+        eq(u(as.get(255), 13), 255);
+        eq(u(as.get(256), 13), 0);
+        eq(u(beats(r, 0x8B).get(256), 7), 0);
+        // After a drop no more heartbeat writes.
+        r.s.connection(link, false, false, 8);
+        int w = r.transport.writes.size();
+        r.tickTo(r.elapsed[0] + 5_000, false);
+        eq(r.transport.writes.size(), w);
+        // Acks withheld: at most four frames queued, skipped ticks keep the counter.
+        Rig h = new Rig().withLogin();
+        Object hl = h.loginSent();
+        h.reply(hl, 1);
+        long a = h.elapsed[0];
+        h.tickTo(a + 5_000, false);
+        eq(h.transport.writes.size(), 2); // login, A0 in flight
+        h.ack(hl, 10);
+        eq(h.transport.writes.size(), 5);
+        List<byte[]> f = h.transport.writes.subList(1, 5);
+        ok(starts(f.get(0), 0xA6, 1, 5, 0x8A) && starts(f.get(1), 0xA6, 1, 5, 0x8B)
+                && starts(f.get(2), 0xA6, 1, 5, 0x8A) && starts(f.get(3), 0xA6, 1, 5, 0x8B), "A0 B0 A1 B1");
+        eq(u(f.get(0), 13), 0);
+        eq(u(f.get(1), 7), 0);
+        eq(u(f.get(2), 13), 1);
+        eq(u(f.get(3), 7), 1);
+        h.tickTo(a + 6_000, false);
+        eq(h.transport.writes.size(), 6);
+        eq(u(h.transport.writes.get(5), 13), 2);
+    }
+
+    static void writeRefused() throws Exception {
+        Rig r = new Rig().withLogin();
+        r.transport.writeRefusals = 3;
+        Object link = r.subscribe(BIKE);
+        r.s.mtu(link, 247, true);
+        for (int i = 0; i < 2; i++) { r.advance(50); r.runDue(); }
+        eq(r.transport.writes.size(), 0);
+        r.advance(50);
+        r.runDue();
+        eq(r.transport.writes.size(), 1);
+        ok(r.s.loggingIn(), "still logging in");
+        Rig f = new Rig().withLogin();
+        f.transport.writeRefusals = 21;
+        Object fl = f.subscribe(BIKE);
+        f.s.mtu(fl, 247, true);
+        for (int i = 0; i < 25; i++) { f.advance(50); f.runDue(); }
+        ok(f.s.reconnecting() && f.s.message().startsWith(Session.LOGIN_NO_ANSWER), f.s.message());
+        eq(f.transport.writes.size(), 0);
+    }
+
+    static void writeFailed() throws Exception {
+        Rig r = new Rig().withLogin();
+        Object link = r.subscribe(BIKE);
+        r.s.mtu(link, 247, true);
+        r.s.written(link, false, 133);
+        ok(r.s.reconnecting() && r.transport.closed.contains(link), "failed login write drops");
+        Rig h = new Rig().withLogin();
+        Object hl = h.loginSent();
+        h.reply(hl, 1);
+        eq(h.transport.writes.size(), 2);
+        h.s.written(hl, false, 133);
+        eq(h.transport.writes.size(), 3);
+        ok(starts(h.transport.writes.get(2), 0xA6, 1, 5, 0x8B) && h.s.subscribed(), "next frame still sent");
+    }
+
+    static void loginStale() throws Exception {
+        Rig r = new Rig().withLogin();
+        Object old = r.subscribe(BIKE);
+        r.transport.writeRefusals = 1;
+        r.s.mtu(old, 247, true); // refused once: a retry is scheduled for the old link
+        r.s.connection(old, false, false, 8);
+        r.advance(2000);
+        r.s.tick();
+        Object next = r.transport.last();
+        ok(next != old, "retry link");
+        r.succeed(next);
+        ok(r.s.loggingIn(), "logging in on the new link");
+        int w = r.transport.writes.size();
+        r.s.mtu(old, 247, true);
+        r.s.written(old, true, 0);
+        r.advance(100);
+        r.runDue();
+        eq(r.transport.writes.size(), w);
+        r.s.mtu(next, 247, true);
+        eq(r.transport.writes.size(), w + 1);
+        eq(r.transport.writeLinks.get(w), next);
+    }
+
+    static void saveLogin() throws Exception {
+        Rig r = new Rig().logins(Collections.<String>emptyList());
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        ok(r.s.saveLogin(BIKE, CREDS), "saved");
+        ok(r.s.reconnecting(), "reconnects with the new login");
+        eq(r.loginSaves.get(r.loginSaves.size() - 1), Arrays.asList(BIKE + "," + UNIT + "," + PASSKEY));
+        eq(r.s.login(BIKE), CREDS);
+        Rig f = new Rig().logins(Collections.<String>emptyList());
+        f.loginSaveFails = true;
+        f.subscribe(BIKE);
+        ok(!f.s.saveLogin(BIKE, CREDS), "save failed");
+        eq(f.s.message(), Session.LOGIN_SAVE_FAILED);
+        ok(!f.s.reconnecting() && f.s.subscribed(), "no reconnect");
+        Rig o = new Rig().logins(Collections.<String>emptyList());
+        o.subscribe(BIKE);
+        ok(o.s.saveLogin(OTHER, CREDS), "other bike saved");
+        ok(!o.s.reconnecting() && o.s.subscribed(), "other bike: no reconnect");
+        // Forget deletes the login.
+        Rig g = new Rig().withLogin();
+        g.s.forget(BIKE);
+        ok(g.s.login(BIKE) == null, "login forgotten");
+        eq(g.loginSaves.get(g.loginSaves.size() - 1), Collections.emptyList());
+    }
+
+    static void loginDropLimit() throws Exception {
+        Rig r = new Rig().withLogin();
+        Object link = r.loginSent();
+        r.reply(link, 1);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        ok(r.s.startTrip(BIKE, false), "trip");
+        File dir = r.s.trip().dir();
+        r.advance(100);
+        r.s.connection(link, false, false, 8);
+        long drop = r.elapsed[0];
+        int seen = r.transport.calls.size(), subscribed = 0;
+        while (r.s.recording() && r.elapsed[0] < drop + Session.DROP_LIMIT_MS + 1000) {
+            r.advance(250);
+            r.s.tick();
+            while (seen < r.transport.calls.size()) { r.succeed(r.transport.calls.get(seen++).link); subscribed++; }
+        }
+        ok(!r.s.recording() && subscribed > 3, "trip ended after " + subscribed + " login attempts");
+        eq(r.elapsed[0], drop + Session.DROP_LIMIT_MS);
+        ok(TripStore.metadata(dir).contains("\"reason\":\"Disconnected\""), TripStore.metadata(dir));
+        String ev = lines(dir, "events").toString();
+        eq(ev.split("bt_lost", -1).length - 1, 1);
+        eq(ev.split("bt_restored", -1).length - 1, 0);
+        // An accepted attempt restores at acceptance, not at subscription.
+        for (int accept = 0; accept < 2; accept++) {
+            Rig a = new Rig().withLogin();
+            Object al = a.loginSent();
+            a.reply(al, 1);
+            a.s.startTrip(BIKE, false);
+            File ad = a.s.trip().dir();
+            a.s.connection(al, false, false, 8);
+            a.tickTo(a.elapsed[0] + 2000, false);
+            Object next = a.transport.last();
+            a.succeed(next);
+            a.s.mtu(next, 247, true);
+            a.ack(next, 1);
+            if (accept == 1) a.reply(next, 1);
+            a.s.stopTrip(a.host.trip, "Stopped by user");
+            String aev = lines(ad, "events").toString();
+            eq(aev.split("bt_restored", -1).length - 1, accept);
+        }
+    }
+
+    static void splitReply() throws Exception {
+        Rig r = new Rig().withLogin();
+        Object link = r.loginSent();
+        r.s.data(link, new byte[]{0x5A, 0x01, 0x7F, 0x01});
+        ok(r.s.loggingIn(), "fragment does not accept");
+        eq(r.s.message(), Session.LOGGING_IN);
+        eq(r.s.packets(), 0);
+        r.s.data(link, new byte[]{0x01, 0x01, 0x00, 0x23});
+        ok(!r.s.loggingIn(), "accepted after the second half");
+        eq(r.s.message(), "Connected · waiting for data");
+        eq(r.s.packets(), 0);
+        long acc = r.elapsed[0];
+        r.tickTo(acc + Session.SILENT_MS - 1, false);
+        ok(r.s.subscribed(), "not yet");
+        r.tickTo(acc + Session.SILENT_MS, false);
+        ok(r.s.reconnecting() && !r.s.needsLogin(), "no-telemetry drop after acceptance");
+    }
+
+    /** #17: bt_lost only after the trip's link first subscribed. */
+    static void tripLinkedOnly() throws Exception {
+        Rig r = new Rig();
+        ok(r.s.startTrip(BIKE, false), "trip");
+        File dir = r.s.trip().dir();
+        r.tickTo(r.elapsed[0] + Session.CONNECT_MS, false);
+        ok(r.s.reconnecting() && r.s.recording(), "timed out, still recording");
+        r.tickTo(r.elapsed[0] + 2000, false);
+        Object link = r.transport.last();
+        r.succeed(link);
+        r.feed(link, 1, engine(1200, 5, 191, 20));
+        r.advance(100);
+        r.s.connection(link, false, false, 8);
+        r.tickTo(r.elapsed[0] + 2000, false);
+        r.succeed(r.transport.last());
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        List<String> ev = lines(dir, "events");
+        String all = ev.toString();
+        eq(all.split("bt_lost", -1).length - 1, 1);
+        eq(all.split("bt_restored", -1).length - 1, 1);
+        ok(all.indexOf("bt_lost") < all.indexOf("bt_restored"), all);
     }
 }

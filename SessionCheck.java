@@ -290,6 +290,7 @@ public class SessionCheck {
         telemetryBeforeMtu();
         rejectWithTelemetry();
         splitReplyAfterAccept();
+        loginChunkFailsAfterAccept();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -1880,5 +1881,48 @@ public class SessionCheck {
         t.s.data(tl, Arrays.copyOfRange(f, 10, f.length));
         eq(t.s.packets(), 1);
         eq(t.s.message(), "Connected · receiving telemetry");
+    }
+
+    /** eq4: a failed or refused login chunk drops the link even after early telemetry accepted; heartbeats never follow. */
+    static void loginChunkFailsAfterAccept() throws Exception {
+        // Failed write callback on the first or a later login chunk (login queued by accept()).
+        for (int acks = 0; acks < 3; acks++) {
+            Rig r = new Rig().withLogin();
+            Object link = r.subscribe(BIKE);
+            r.feed(link, 1, engine(1500, 20, 191, 64));
+            ok(!r.s.loggingIn(), "accepted by telemetry");
+            r.ack(link, acks);
+            eq(r.transport.writes.size(), acks + 1);
+            r.s.written(link, false, 133);
+            ok(r.s.reconnecting() && r.transport.closed.contains(link), "chunk " + acks + " failure drops");
+            eq(r.s.message(), Session.RECONNECTING);
+            eq(beats(r, 0x8A).size() + beats(r, 0x8B).size(), 0);
+            r.tickTo(r.elapsed[0] + 1_500, false);
+            eq(r.transport.writes.size(), acks + 1);
+        }
+        // Failed write on a login queued by mtu() still drops (unchanged path).
+        Rig m = new Rig().withLogin();
+        Object ml = m.subscribe(BIKE);
+        m.s.mtu(ml, 23, true);
+        m.ack(ml, 1);
+        m.s.written(ml, false, 133);
+        ok(m.s.reconnecting(), "mtu-queued login chunk failure drops");
+        // Refused writes after early acceptance: 20 retries then a login drop, never a heartbeat.
+        Rig f = new Rig().withLogin();
+        Object fl = f.subscribe(BIKE);
+        f.transport.writeRefusals = 21;
+        f.feed(fl, 1, engine(1500, 20, 191, 64));
+        for (int i = 0; i < 25; i++) { f.advance(50); f.runDue(); }
+        ok(f.s.reconnecting() && f.s.message().startsWith(Session.LOGIN_NO_ANSWER), f.s.message());
+        eq(f.transport.writes.size(), 0);
+        // A failed heartbeat write still just skips that frame.
+        Rig h = new Rig().withLogin();
+        Object hl = h.subscribe(BIKE);
+        h.feed(hl, 1, engine(1500, 20, 191, 64));
+        h.ack(hl, 3);
+        eq(h.transport.writes.size(), 4);
+        h.s.written(hl, false, 133);
+        eq(h.transport.writes.size(), 5);
+        ok(starts(h.transport.writes.get(4), 0xA6, 1, 5, 0x8B) && h.s.subscribed(), "heartbeat failure skips the frame");
     }
 }

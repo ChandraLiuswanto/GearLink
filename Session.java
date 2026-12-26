@@ -100,6 +100,8 @@ final class Session {
     private int chunk = 20, inflight, writeOffset, retries, beatCounter;
     private long nextBeat;
     private final ArrayDeque<byte[]> writes = new ArrayDeque<byte[]>();
+    /** The queued login frame, by identity: a failed chunk of it drops the link whoever queued it. */
+    private byte[] loginWrite;
 
     // Trip state. tripGeneration identifies one Start; stale callbacks carry an older value.
     private int tripGeneration;
@@ -356,7 +358,7 @@ final class Session {
                 stop("Nearby devices permission required.");
                 return;
             }
-            if (!mtuPending) queue(BikeLogin.loginFrame(c, phoneId));
+            if (!mtuPending) queueLogin(c);
         }
         host.changed();
     }
@@ -379,14 +381,14 @@ final class Session {
         mtuPending = false;
         chunk = success ? Math.max(20, mtu - 3) : 20;
         BikeLogin.Credentials c = login(key);
-        if (c != null && phoneId != null) queue(BikeLogin.loginFrame(c, phoneId));
+        if (c != null && phoneId != null) queueLogin(c);
     }
 
     void written(Object g, boolean success, int code) {
         if (!Dashboard.current(link, g) || !writing) return;
         writing = false;
         if (!success) {
-            if (loggingIn) {
+            if (loginHead()) {
                 drop("Login write failed · GATT " + code);
                 return;
             }
@@ -402,6 +404,16 @@ final class Session {
             writeOffset = 0;
         }
         pump();
+    }
+
+    private void queueLogin(BikeLogin.Credentials c) {
+        loginWrite = BikeLogin.loginFrame(c, phoneId);
+        queue(loginWrite);
+    }
+
+    private boolean loginHead() {
+        byte[] head = writes.peek();
+        return head != null && head == loginWrite;
     }
 
     private void queue(byte[] f) {
@@ -427,7 +439,7 @@ final class Session {
             inflight = part.length;
             retries = 0;
         } else if (++retries > WRITE_RETRIES) {
-            drop(loggingIn ? LOGIN_NO_ANSWER : "Bluetooth write failed.");
+            drop(loggingIn || loginHead() ? LOGIN_NO_ANSWER : "Bluetooth write failed.");
         } else {
             retryPending = true;
             final Object l = link;
@@ -452,7 +464,7 @@ final class Session {
             mtuPending = false;
             chunk = 20;
             BikeLogin.Credentials c = login(key);
-            if (c != null && phoneId != null) queue(BikeLogin.loginFrame(c, phoneId));
+            if (c != null && phoneId != null) queueLogin(c);
             if (link == null) return;
         }
         beatCounter = 0;
@@ -645,6 +657,7 @@ final class Session {
 
     private void clearWrites() {
         writes.clear();
+        loginWrite = null;
         writing = retryPending = loggingIn = loggedIn = mtuPending = false;
         writeOffset = inflight = retries = 0;
     }

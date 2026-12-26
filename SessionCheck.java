@@ -287,6 +287,7 @@ public class SessionCheck {
         loginDropLimit();
         splitReply();
         tripLinkedOnly();
+        telemetryBeforeMtu();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -1799,5 +1800,27 @@ public class SessionCheck {
         eq(all.split("bt_lost", -1).length - 1, 1);
         eq(all.split("bt_restored", -1).length - 1, 1);
         ok(all.indexOf("bt_lost") < all.indexOf("bt_restored"), all);
+    }
+
+    /** 1uf: telemetry before the MTU answer accepts, but the login still goes out first, whole, before any heartbeat. */
+    static void telemetryBeforeMtu() throws Exception {
+        byte[] login = BikeLogin.loginFrame(CREDS, PHONE);
+        Rig r = new Rig().withLogin();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(1500, 20, 191, 64));
+        ok(!r.s.loggingIn() && r.s.packets() == 1, "accepted by telemetry");
+        eq(r.transport.writes.size(), 1);
+        ok(starts(r.transport.writes.get(0), 0xAA, 0x01, 0x7F, 0x00), "login first");
+        r.s.mtu(link, 247, true); // late MTU answer queues nothing more
+        r.tickTo(r.elapsed[0] + 3_000, false);
+        eq(r.transport.writes.size(), 1);
+        r.ack(link, 1);
+        r.ack(link, 1);
+        eq(r.transport.writes.size(), 3);
+        ok(Arrays.equals(concat(r.transport.writes), login), "whole login before any heartbeat");
+        r.ack(link, 1);
+        eq(r.transport.writes.size(), 4);
+        ok(starts(r.transport.writes.get(3), 0xA6, 0x01, 0x05, 0x8A), "then the heartbeat");
+        eq(beats(r, 0x8A).size() + beats(r, 0x8B).size(), 1);
     }
 }

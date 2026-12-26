@@ -447,6 +447,14 @@ final class Session {
         linked(now);
         message = "Connected · waiting for data";
         deadline = now + SILENT_MS;
+        if (mtuPending) {
+            // Telemetry before the MTU answer: stop waiting and send the login first, in 20-byte chunks.
+            mtuPending = false;
+            chunk = 20;
+            BikeLogin.Credentials c = login(key);
+            if (c != null && phoneId != null) queue(BikeLogin.loginFrame(c, phoneId));
+            if (link == null) return;
+        }
         beatCounter = 0;
         nextBeat = now;
         beat(now);

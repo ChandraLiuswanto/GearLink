@@ -16,6 +16,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -24,6 +25,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Switch;
@@ -205,6 +207,25 @@ final class Components {
         lp.topMargin = dp(GAP_DP / 2f);
         lp.bottomMargin = dp(GAP_DP / 2f);
         return add(parent, b, lp);
+    }
+
+    EditText field(LinearLayout parent, String hint) {
+        EditText e = new EditText(activity);
+        e.setHint(hint);
+        e.setSingleLine(true);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        e.setTypeface(Typeface.DEFAULT); // the visible-password variation switches to monospace
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        e.setTextColor(Palette.TEXT);
+        e.setHintTextColor(Palette.MUTED);
+        e.setBackground(shape(Palette.SURFACE_2, 12, Palette.LINE));
+        int p = dp(14);
+        e.setPadding(p, p, p, p);
+        e.setMinimumHeight(dp(TOUCH_DP));
+        LinearLayout.LayoutParams lp = fill();
+        lp.topMargin = dp(GAP_DP);
+        return add(parent, e, lp);
     }
 
     <T extends View> T tap(T view, String description, Runnable action) {

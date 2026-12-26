@@ -20,9 +20,14 @@ final class UiState {
     }
 
     static String status(boolean linked, boolean subscribed, boolean fresh, boolean reconnecting) {
+        return status(linked, subscribed, fresh, reconnecting, false);
+    }
+
+    static String status(boolean linked, boolean subscribed, boolean fresh, boolean reconnecting, boolean loggingIn) {
         if (reconnecting) return "Reconnecting…";
         if (!linked) return "Disconnected";
         if (!subscribed) return "Connecting…";
+        if (loggingIn) return "Logging in…";
         return fresh ? "Live" : "No data · 2 s";
     }
 

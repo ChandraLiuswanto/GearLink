@@ -1,7 +1,9 @@
 package local.gearlink;
 
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import java.util.List;
 
@@ -14,6 +16,7 @@ final class DevicesTab {
         Dashboard.Access access(); void recover(Dashboard.Access reason);
         String lastConnected(String key);
         void rerender();
+        void editLogin(String key);
     }
 
     private final Host host;
@@ -34,13 +37,28 @@ final class DevicesTab {
         if (d.current != null) {
             final String key = d.current;
             boolean active = (s.linked() || s.reconnecting()) && key.equals(s.key());
+            if (s.needsLogin() && key.equals(s.key())) {
+                ui.banner(page, Session.NEEDS_LOGIN, "Add login", () -> host.editLogin(key));
+            }
             LinearLayout card = ui.card(page, true);
             ui.text(card, host.name(key), 18, Palette.TEXT);
             String last = host.lastConnected(key);
             if (last != null) ui.text(card, last, 14, Palette.MUTED);
             boolean reconnecting = active && s.reconnecting();
-            String status = active ? UiState.status(s.linked(), s.subscribed(), !"—".equals(s.reading("RPM")), reconnecting) : "Disconnected";
-            ui.chip(card, status, reconnecting ? Palette.GOLD : active && s.subscribed() ? Palette.MINT : Palette.MUTED, false);
+            boolean loggingIn = active && s.loggingIn();
+            String status = active ? UiState.status(s.linked(), s.subscribed(), !"—".equals(s.reading("RPM")), reconnecting, loggingIn) : "Disconnected";
+            ui.chip(card, status, reconnecting || loggingIn ? Palette.GOLD : active && s.subscribed() ? Palette.MINT : Palette.MUTED, false);
+            BikeLogin.Credentials c = s.login(key);
+            LinearLayout loginRow = ui.row();
+            String loginText = c == null ? "Not set · needed if the bike sends no data" : "Saved · " + BikeLogin.shortUnit(c.unitId);
+            TextView loginLine = ui.text(null, loginText, 14, Palette.MUTED);
+            loginRow.addView(loginLine, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            Button edit = ui.button(null, c == null ? "Add" : "Change", Components.Kind.OUTLINE, () -> host.editLogin(key));
+            edit.setContentDescription(c == null ? "Add bike login" : "Change bike login");
+            loginRow.addView(edit, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = ui.dp(8);
+            card.addView(loginRow, rowLp);
             LinearLayout buttons = ui.row();
             for (String action : Dashboard.deviceActions(active, s.paired(key))) {
                 switch (action) {

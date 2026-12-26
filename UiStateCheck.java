@@ -35,6 +35,15 @@ public class UiStateCheck {
             eq("Reconnecting…", UiState.status((i & 1) != 0, (i & 2) != 0, (i & 4) != 0, true));
         eq("Live", UiState.status(true, true, true, false));
         eq("Disconnected", UiState.status(false, false, false, false));
+        eq("Logging in…", UiState.status(true, true, false, false, true));
+        eq("Logging in…", UiState.status(true, true, true, false, true));
+        eq("Reconnecting…", UiState.status(true, true, false, true, true));
+        eq("Reconnecting…", UiState.status(false, false, false, true, true));
+        eq("Connecting…", UiState.status(true, false, false, false, true));
+        eq("Disconnected", UiState.status(false, false, false, false, true));
+        eq("Live", UiState.status(true, true, true, false, false));
+        eq("No data · 2 s", UiState.status(true, true, false, false, false));
+        eq("Connecting…", UiState.status(true, false, true, false));
         java.util.TimeZone jk = java.util.TimeZone.getTimeZone("Asia/Jakarta");
         long now = at(jk, 2026, 11, 25, 8, 5);
         eq("Last connected today 08:05", UiState.lastConnected(now, now, jk, Locale.US, true));

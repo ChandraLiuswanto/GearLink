@@ -35,6 +35,7 @@ final class RideTab {
         DashConfig dash();
         void dash(DashConfig config);
         void rerender();
+        void editLogin();
     }
 
     static final String NOTE = "Readings other than RPM are decoded experimentally and may be inaccurate.";
@@ -76,7 +77,7 @@ final class RideTab {
     private String status() {
         Session s = host.session();
         if (s == null) return UiState.status(false, false, false);
-        return UiState.status(s.linked(), s.subscribed(), !reading("RPM").equals("—"), s.reconnecting());
+        return UiState.status(s.linked(), s.subscribed(), !reading("RPM").equals("—"), s.reconnecting(), s.loggingIn());
     }
 
     /** Bike name through the cache, so value refreshes make no binder call for an unchanged key. */
@@ -93,7 +94,7 @@ final class RideTab {
         if (s == null) return "none";
         boolean stale = s.subscribed() && reading("RPM").equals("—");
         return customizing + "|" + status() + "|" + s.busy() + "|" + stale + "|" + host.access() + "|"
-                + host.hasSaved() + "|" + bikeName();
+                + host.hasSaved() + "|" + bikeName() + "|" + s.loggingIn() + "|" + s.needsLogin();
     }
 
     void refresh() {
@@ -126,8 +127,9 @@ final class RideTab {
         } else {
             deviceBar(page);
             if (s.busy()) recordingBar(page);
-            if (s.subscribed() && !s.reconnecting() && reading("RPM").equals("—"))
+            if (s.subscribed() && !s.reconnecting() && !s.loggingIn() && reading("RPM").equals("—"))
                 ui.banner(page, "No data from the bike for 2 seconds. Readings show — until packets return.", null, null);
+            if (s.needsLogin()) ui.banner(page, Session.NEEDS_LOGIN, "Add login", host::editLogin);
             Dashboard.Access a = host.access();
             if (a != null && a != Dashboard.Access.READY) ui.banner(page, recoveryText(a), a.action, () -> host.recover(a));
             customizeButton(page);
@@ -164,7 +166,8 @@ final class RideTab {
 
     private static int statusColor(String status) {
         if ("Live".equals(status)) return Palette.MINT;
-        if (status.startsWith("No data") || status.startsWith("Reconnecting")) return Palette.GOLD;
+        if (status.startsWith("No data") || status.startsWith("Reconnecting")
+                || status.startsWith("Logging in")) return Palette.GOLD;
         return Palette.MUTED;
     }
 

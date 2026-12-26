@@ -19,11 +19,15 @@ import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.io.*;
@@ -35,7 +39,9 @@ import java.util.concurrent.Executor;
 /** The shell: lifecycle, bottom navigation, permissions, sheets, exports and every tab's Host. */
 public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripScreen.Host, DataTab.Host, DevicesTab.Host {
     private static final String NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
-    private static final int ROLLING = 5, TRIP_CSV = 11, TRIP_ZIP = 12, PERMISSIONS = 1, START_PERMISSIONS = 2;
+    private static final int ROLLING = 5, TRIP_CSV = 11, TRIP_ZIP = 12, PERMISSIONS = 1, START_PERMISSIONS = 2, CAMERA_PERMISSION = 3;
+    private static final String CAMERA = "android.permission.CAMERA";
+    private static final String CAMERA_OFF = "Camera access is off. Paste the QR text instead.";
     private static final int[] ICONS = { Components.ICON_RIDE, Components.ICON_TRIPS, Components.ICON_DATA, Components.ICON_DEVICES };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -60,6 +66,14 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     private String[] exportRows;
     private Object backCallback;
     private boolean backRegistered;
+    // Bike login sheet (v0.6)
+    private String loginKey;
+    private Dialog loginDialog;
+    private EditText loginField;
+    private TextView loginStatus;
+    private Button loginSettings;
+    private Scanner scanner;
+    private boolean scanDue;
     private final Runnable changed = this::onSessionChanged;
 
     private final Runnable refresh = new Runnable() {
@@ -165,10 +179,19 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         render();
         ui.removeCallbacks(refresh);
         ui.postDelayed(refresh, 250);
+        if (scanDue && loginDialog != null && loginDialog.isShowing()) {
+            scanDue = false;
+            openScanner();
+        }
     }
 
     @Override protected void onPause() {
         resumed = false;
+        // The camera closes whenever GearLink leaves the foreground.
+        if (scanner != null) {
+            scanner.cancel();
+            scanner = null;
+        }
         ui.removeCallbacks(refresh);
         super.onPause();
     }
@@ -269,6 +292,19 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             // An interrupted prompt leaves its notice in pendingStart, read by onResume through takeNotice().
             pendingStart.result(grants.length == 0, SystemClock.elapsedRealtime());
             startPending();
+        } else if (request == CAMERA_PERMISSION) {
+            // No resumed guard: the result can arrive while paused, so the scan waits for onResume.
+            if (grants.length == 0) return;
+            if (grants[0] == PackageManager.PERMISSION_GRANTED) {
+                scanDue = true;
+                if (resumed && loginDialog != null && loginDialog.isShowing()) {
+                    scanDue = false;
+                    openScanner();
+                }
+            } else {
+                loginMessage(CAMERA_OFF, Palette.CORAL);
+                if (loginSettings != null && !shouldShowRequestPermissionRationale(CAMERA)) loginSettings.setVisibility(View.VISIBLE);
+            }
         }
     }
 
@@ -353,6 +389,110 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     private String mostRecent() {
         List<String> keys = session == null ? Collections.<String>emptyList() : session.recent.keys();
         return keys.isEmpty() ? null : keys.get(0);
+    }
+
+    // ---- bike login ----
+
+    @Override public void editLogin() {
+        if (session == null) return;
+        String key = session.key() != null ? session.key() : mostRecent();
+        if (key != null) editLogin(key);
+    }
+
+    @Override public void editLogin(String key) {
+        if (key == null) return;
+        if (loginDialog != null && loginDialog.isShowing()) loginDialog.dismiss();
+        LinearLayout box = components.column();
+        components.heading(box, "Bike login");
+        loginField = components.field(box, "QR text or passkey");
+        loginStatus = components.text(box, "", 14, Palette.MUTED);
+        loginStatus.setPadding(0, components.dp(6), 0, 0);
+        LinearLayout actions = components.row();
+        Button scan = components.button(null, "Scan QR code", Components.Kind.OUTLINE, this::scan);
+        Button save = components.button(null, "Save", Components.Kind.PRIMARY, this::saveLogin);
+        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        left.rightMargin = components.dp(8);
+        actions.addView(scan, left);
+        actions.addView(save, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = components.dp(8);
+        box.addView(actions, alp);
+        loginSettings = components.button(box, "Open settings", Components.Kind.NEUTRAL, () ->
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))));
+        loginSettings.setVisibility(View.GONE);
+        TextView privacy = components.text(box, "Stored only on this phone. GearLink sends it to this bike each time it connects.", 13, Palette.MUTED);
+        privacy.setPadding(0, components.dp(8), 0, 0);
+        loginKey = key;
+        loginDialog = components.sheet(box);
+        show(loginDialog);
+    }
+
+    private void loginMessage(String text, int color) {
+        if (loginStatus == null) return;
+        loginStatus.setText(text);
+        loginStatus.setTextColor(color);
+    }
+
+    /** The raw Bluetooth name, for matching the unit ID; null when unknown. */
+    private String bluetoothName(String key) {
+        BluetoothDevice bike = service == null || key == null ? null : service.paired().get(key);
+        if (bike == null) return null;
+        try {
+            return bike.getName();
+        } catch (SecurityException e) {
+            return null;
+        }
+    }
+
+    private void saveLogin() {
+        if (loginField == null) return;
+        BikeLogin.Parsed p = BikeLogin.parse(loginField.getText().toString(), bluetoothName(loginKey));
+        if (p.error != null) {
+            loginMessage(p.error, Palette.CORAL);
+            return;
+        }
+        if (session != null && session.saveLogin(loginKey, p.credentials)) {
+            if (loginDialog != null) loginDialog.dismiss();
+            render();
+        } else {
+            loginMessage(Session.LOGIN_SAVE_FAILED, Palette.CORAL);
+        }
+    }
+
+    private void fillScanned(String text) {
+        if (loginField == null) return;
+        loginField.setText(text);
+        String name = bluetoothName(loginKey);
+        BikeLogin.Parsed p = BikeLogin.parse(text, name);
+        if (p.error != null) {
+            loginMessage(p.error, Palette.CORAL);
+        } else if (BikeLogin.unitFromName(name) != null) {
+            loginMessage("Unit " + BikeLogin.shortUnit(p.credentials.unitId) + " · matches this bike", Palette.MINT);
+        } else {
+            loginMessage("Unit " + BikeLogin.shortUnit(p.credentials.unitId), Palette.MUTED);
+        }
+    }
+
+    private void scan() {
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            loginMessage(Scanner.UNAVAILABLE, Palette.CORAL);
+        } else if (granted(CAMERA)) {
+            openScanner();
+        } else {
+            requestPermissions(new String[]{"android.permission.CAMERA"}, CAMERA_PERMISSION);
+        }
+    }
+
+    private void openScanner() {
+        if (scanner != null) scanner.cancel();
+        scanner = new Scanner(this, components, new Scanner.Result() {
+            @Override public void code(String text) { fillScanned(text); }
+            @Override public void failed(String message) { loginMessage(message, Palette.CORAL); }
+        });
+        // Scanner.show() already shows its dialog; only track it here for onDestroy.
+        Dialog d = scanner.show();
+        dialogs.removeIf(x -> !x.isShowing());
+        if (d != null) dialogs.add(d);
     }
 
     @Override public String name(String key) {

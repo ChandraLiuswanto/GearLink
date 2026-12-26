@@ -93,6 +93,44 @@ public class UiAuditCheck {
         assert read("DevicesTab.java").contains("Dashboard.deviceActions(") : "device actions";
         n++;
 
+        // 11. Devices and Ride show the bike login state.
+        String devices = read("DevicesTab.java");
+        for (String want : new String[]{"\"Not set · needed if the bike sends no data\"", "\"Saved · \"", "BikeLogin.shortUnit(", "Session.NEEDS_LOGIN", "\"Add login\""}) {
+            assert devices.contains(want) : "Devices lacks " + want;
+        }
+        assert ride.contains("Session.NEEDS_LOGIN") && ride.contains("\"Add login\"") : "Ride login banner";
+        n++;
+
+        // 12. Main has the Bike login sheet; BikeLogin has the spec errors.
+        for (String want : new String[]{"\"Bike login\"", "\"QR text or passkey\"", "\"Scan QR code\"",
+                "\"Stored only on this phone. GearLink sends it to this bike each time it connects.\"", "\" · matches this bike\"",
+                "\"Camera access is off. Paste the QR text instead.\"", "\"Open settings\"", "BikeLogin.parse(", "Scanner.UNAVAILABLE",
+                "android.permission.CAMERA"}) {
+            assert main.contains(want) : "Main lacks " + want;
+        }
+        String login = read("BikeLogin.java");
+        assert login.contains("\"Enter the QR text or the 6-character passkey.\"") : "ERR_FORMAT";
+        assert login.contains("\"This QR code belongs to another bike.\"") : "ERR_OTHER_BIKE";
+        assert login.contains("\"This bike's Bluetooth name has no unit ID. Scan the QR code instead.\"") : "ERR_NO_UNIT";
+        n++;
+
+        // 13. Text fields come from Components.field with a 48 dp height.
+        int field = comp.indexOf("EditText field(");
+        assert field >= 0 : "Components.field";
+        int next = comp.indexOf("\n    }", field);
+        assert next > field && comp.substring(field, next).contains("setMinimumHeight(dp(TOUCH_DP))") : "field min height";
+        for (String f : production) {
+            if (!f.equals("Components.java")) assert !read(f).contains("new EditText(") : f + " creates an EditText";
+        }
+        n++;
+
+        // 14. Scanner hint, Cancel, autofocus, YUV frames and the shared decoder.
+        String scanner = read("Scanner.java");
+        for (String want : new String[]{"\"Point at the QR code on the Y-Connect module\"", "\"Cancel\"", "CONTROL_AF_MODE_CONTINUOUS_PICTURE", "YUV_420_888", "QrDecode.decode("}) {
+            assert scanner.contains(want) : "Scanner lacks " + want;
+        }
+        n++;
+
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 

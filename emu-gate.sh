@@ -73,6 +73,22 @@ $ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax back; ! has back '"text": 
 ax cur; tap cur Horizon >/dev/null 2>&1; ax cur; tap cur Customize && { ax cur; tap cur Horizon; ax cur; tap cur Done; }
 # animations off
 $ADB shell settings put global animator_duration_scale 0; ax cur; tap cur Trips; tap cur Ride; alive; ok $? "runs with animations off"; $ADB shell settings put global animator_duration_scale 1
+# Bike login sheet and scanner (seeded synthetic remembered bike; google_apis image allows adb root)
+$ADB root >/dev/null 2>&1; sleep 2
+$ADB shell am force-stop local.gearlink
+$ADB shell "d=/data/data/local.gearlink/no_backup; mkdir -p \$d && echo 00:11:22:33:44:55 > \$d/recent-devices && chown -R \$(stat -c %u:%g /data/data/local.gearlink) \$d && restorecon -R \$d"
+$ADB shell pm grant local.gearlink android.permission.CAMERA
+orca emulator launch local.gearlink $W --json >/dev/null; sleep 4
+ax cur; tap cur Devices; ax dev; has dev 'Not set · needed if the bike sends no data'; ok $? "Devices shows Bike login line"
+tap dev 'Add bike login'; r=$?; ax login; $ADB exec-out screencap -p > $O/login.png; ok $r "open Bike login sheet"
+has login 'QR text or passkey'; ok $? "sheet has the field"
+has login 'Stored only on this phone'; ok $? "sheet privacy note"
+a=$(audit login); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "login sheet: every clickable >= 48 dp and labelled"
+tap login Save; ax err; has err '6-character passkey'; ok $? "empty Save shows the format error"
+tap err 'Scan QR code'; r=$?; sleep 3; ax scan; $ADB exec-out screencap -p > $O/scanner.png
+ok $r "open scanner"; has scan 'Point at the QR code'; ok $? "scanner hint"; alive; ok $? "scanner: still running"
+tap scan Cancel; r=$?; ax after; ok $r "cancel scanner"; has after 'Bike login'; ok $? "back on the sheet"; alive; ok $? "still running after Cancel"
+$ADB shell input keyevent KEYCODE_BACK; sleep 1.5
 # crashes
 $ADB logcat -d > $O/logcat.txt; ! grep -E 'FATAL EXCEPTION|AndroidRuntime: Process: local.gearlink|ANR in local.gearlink' $O/logcat.txt; ok $? "no crash or ANR in logcat"
 echo "$pass passed, $fail failed"; [ $fail = 0 ]

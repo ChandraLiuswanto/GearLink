@@ -1,6 +1,6 @@
 # GearLink v0.6 bike login and QR scan Design
 
-**Status:** Approved (since 2026-12-26 16:04 WIB)
+**Status:** Done (since 2026-12-26 16:09 WIB)
 
 ## Intent
 
@@ -127,3 +127,4 @@ These are my calls unless marked as the user's.
 - 2026-12-26 15:58 WIB: Blocked: final re-review found 1 Important (login chunk failure after early telemetry, #18)
 - 2026-12-26 16:04 WIB: Unblocked: user authorized one more fix and re-review for #18
 - 2026-12-26 16:04 WIB: Approved
+- 2026-12-26 16:09 WIB: Done

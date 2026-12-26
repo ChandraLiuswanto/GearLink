@@ -1,0 +1,1 @@
+This directory contains a subset of ZXing core 3.5.3 (https://github.com/zxing/zxing), Copyright ZXing authors, licensed under the Apache License 2.0 (see LICENSE). Only the root package (without MultiFormatReader/MultiFormatWriter), common and qrcode are included, unmodified.

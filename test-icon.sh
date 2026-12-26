@@ -34,15 +34,17 @@ check() {
 contains() { grep -Eq -- "$2" <<< "$1"; }
 xml() { aapt2 dump xmltree --file "$1" "$apk"; }
 
-check 'version is 6 / 0.5.1' contains "$badging" "^package: name='local.gearlink' versionCode='6' versionName='0\.5\.1' "
+check 'version is 7 / 0.6' contains "$badging" "^package: name='local.gearlink' versionCode='7' versionName='0\.6' "
 check 'API 31 minimum' contains "$badging" "^sdkVersion:'31'$"
 expected_permissions=""
-for n in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_CONNECT FOREGROUND_SERVICE FOREGROUND_SERVICE_CONNECTED_DEVICE FOREGROUND_SERVICE_LOCATION POST_NOTIFICATIONS; do
+for n in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_CONNECT CAMERA FOREGROUND_SERVICE FOREGROUND_SERVICE_CONNECTED_DEVICE FOREGROUND_SERVICE_LOCATION POST_NOTIFICATIONS; do
     expected_permissions+="uses-permission: name='android.permission.$n'"$'\n'
 done
 expected_permissions=${expected_permissions%$'\n'}
 actual_permissions=$(grep '^uses-permission' <<< "$permissions" | sort)
 check 'exact permission set is declared' test "$actual_permissions" = "$expected_permissions"
+check 'camera is optional' contains "$badging" "^ *uses-feature-not-required: name='android.hardware.camera'$"
+check 'ZXing licence ships' test -s third_party/zxing/LICENSE -a -s third_party/zxing/NOTICE
 check 'target SDK 35' contains "$badging" "^targetSdkVersion:'35'$"
 check 'recorder service is declared' contains "$manifest" 'E: service'
 service=$(awk '/E: service/{f=1} f' <<< "$manifest")

@@ -1,6 +1,10 @@
 # GearLink
 
-Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear Ultima Hybrid. Pair in Android first, then choose the bike in GearLink. Once GearLink successfully subscribes to a bike’s notifications, it remembers that bike and connects to it automatically each time you open GearLink. GearLink does not scan, has no internet access and never sends commands to the bike; its only Bluetooth write enables notifications.
+Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear Ultima Hybrid. Pair in Android first, then choose the bike in GearLink. Once GearLink successfully subscribes to a bike’s notifications, it remembers that bike and connects to it automatically each time you open GearLink. GearLink does not scan and has no internet access. It never sends engine or ECU commands; its only Bluetooth writes are the notification enable, the bike login frame and a once a second clock heartbeat (date, time and phone battery) that keeps the bike streaming.
+
+## Bike login
+
+Newer Y-Connect units stream only after a login. Open Devices → Bike login → Add, then paste the 24-character text from the QR code on the Y-Connect module, a labelled code such as `CCUID:…;PASSKEY:…`, or just the 6-character passkey when the bike's Bluetooth name is `YCCU_…` or `YSCCU_…`; or tap **Scan QR code**. The login is stored only on this phone and sent only to that bike each time it connects; Forget deletes it. If the bike rejects it, GearLink disconnects and asks you to check Bike login. Close Motoron while using GearLink, because the bike may accept only one phone at a time.
 
 Test while parked. RPM was observed on one bike; other readings are experimental and may not match your model.
 
@@ -42,6 +46,7 @@ The live buffer from v0.3 still works without a trip: open Data to view readings
 - Nearby devices (Bluetooth Connect), to talk to the paired bike.
 - Notifications, so the recording notification and its Stop button can appear. Recording still works if you deny it.
 - Location, precise and approximate together, requested only when you start a trip with Phone GPS on. With approximate access, GearLink labels GPS as approximate. Denying location, turning GPS off or revoking access keeps ECU recording going and marks GPS unavailable. GearLink never requests background location.
+- Camera, requested only when you tap Scan QR code. Denying it still lets you paste the QR text.
 - Foreground service (connected device, plus location only when location is allowed), so recording survives a locked screen.
 
 ## Reviewing a trip
@@ -63,6 +68,14 @@ Trips, the full VIN, coordinates, the GPS choice, the dashboard layout and remem
 ## Build
 
 Run `bash build.sh` on Linux with JDK 17, Android SDK platform android-37.0, Build Tools 37.0.0, zip and an Android debug keystore. Adjust the local tool paths at the top of the script as needed. It runs the JVM checks and creates a debug-signed GearLink.apk without test classes. `bash test-icon.sh` checks the packaged manifest and icon.
+
+## Device checklist
+
+- Login by scan.
+- Login by passkey.
+- A wrong passkey shows the rejection message.
+- With Motoron closed, live RPM for at least 2 minutes.
+- Ignition off and on reconnects and logs in again.
 
 ## Reno15 acceptance checklist
 

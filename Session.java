@@ -489,12 +489,14 @@ final class Session {
         meter.feed(bytes);
         int reply = meter.takeLoginReply();
         boolean telemetry = meter.records > before;
-        if (loggingIn) {
-            if (reply == 1 || telemetry) accept();
-            else if (reply >= 0) {
-                reject();
-                return;
-            }
+        // A reject reply wins over telemetry in the same or an earlier notification, so splitting never matters.
+        if ((loggingIn || loggedIn) && reply >= 0 && reply != 1) {
+            reject();
+            return;
+        }
+        if (loggingIn && (reply == 1 || telemetry)) {
+            accept();
+            if (link == null) return;
         }
         if (reply >= 0 && !telemetry) return; // a login reply alone is not a packet
         if (loggingIn) return; // a fragment while logging in

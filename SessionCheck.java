@@ -288,6 +288,7 @@ public class SessionCheck {
         splitReply();
         tripLinkedOnly();
         telemetryBeforeMtu();
+        rejectWithTelemetry();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -1822,5 +1823,31 @@ public class SessionCheck {
         eq(r.transport.writes.size(), 4);
         ok(starts(r.transport.writes.get(3), 0xA6, 0x01, 0x05, 0x8A), "then the heartbeat");
         eq(beats(r, 0x8A).size() + beats(r, 0x8B).size(), 1);
+    }
+
+    /** drw: a reject reply ends the trip and disconnects however the bike splits it from telemetry. */
+    static void rejectWithTelemetry() throws Exception {
+        byte[] no = BikeLogin.frame(0x5A, 0x7F01, new byte[]{0}, 0), tel = frame(1, engine(1500, 20, 191, 64));
+        byte[] noThenTel = concat(Arrays.asList(no, tel)), telThenNo = concat(Arrays.asList(tel, no));
+        for (int v = 0; v < 4; v++) {
+            Rig r = new Rig().withLogin();
+            ok(r.s.startTrip(BIKE, false), "trip");
+            Object link = r.transport.last();
+            r.succeed(link);
+            r.s.mtu(link, 247, true);
+            r.ack(link, 1);
+            File dir = r.s.trip().dir();
+            if (v == 0) r.s.data(link, noThenTel);
+            else if (v == 1) r.s.data(link, telThenNo);
+            else if (v == 2) { r.s.data(link, no); r.s.data(link, tel); }
+            else { r.s.data(link, tel); r.s.data(link, no); }
+            eq(r.s.message(), Session.LOGIN_REJECTED);
+            ok(r.transport.closed.contains(link) && !r.s.linked() && !r.s.recording(), "variant " + v + " disconnects");
+            eq(r.host.reason, "Login rejected");
+            ok(TripStore.metadata(dir).contains("\"reason\":\"Login rejected\""), "variant " + v + " " + TripStore.metadata(dir));
+            int calls = r.transport.calls.size();
+            r.tickTo(r.elapsed[0] + 60_000, false);
+            eq(r.transport.calls.size(), calls);
+        }
     }
 }

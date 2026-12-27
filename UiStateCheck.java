@@ -21,12 +21,17 @@ public class UiStateCheck {
     public static void main(String[] a) {
         long start = System.nanoTime();
         UiState.Tab[] t = UiState.Tab.values();
-        String[] names = {"Ride", "Trips", "Data", "Devices"};
-        eq(4, t.length);
-        for (int i = 0; i < 4; i++) eq(names[i], t[i].label);
+        String[] names = {"Ride", "Trips", "Bike"};
+        eq(3, t.length);
+        for (int i = 0; i < 3; i++) eq(names[i], t[i].label);
+        eq("[RIDE, TRIPS, BIKE]", java.util.Arrays.toString(t));
+        // v0.6 saved ordinals: 0 Ride, 1 Trips, 2 Data, 3 Devices; Data and Devices now live under Bike.
+        eq(UiState.Tab.RIDE, UiState.Tab.restore(0));
+        eq(UiState.Tab.TRIPS, UiState.Tab.restore(1));
+        eq(UiState.Tab.BIKE, UiState.Tab.restore(2));
+        eq(UiState.Tab.BIKE, UiState.Tab.restore(3));
         eq(UiState.Tab.RIDE, UiState.Tab.restore(-1));
-        eq(UiState.Tab.RIDE, UiState.Tab.restore(4));
-        eq(UiState.Tab.DATA, UiState.Tab.restore(2));
+        eq(UiState.Tab.RIDE, UiState.Tab.restore(9));
         eq("Disconnected", UiState.status(false, false, false));
         eq("Connecting…", UiState.status(true, false, true));
         eq("Live", UiState.status(true, true, true));

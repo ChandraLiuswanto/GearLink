@@ -20,22 +20,30 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-/** Ride tab: live dashboard, plus in-place customize mode. */
+/** Ride tab: live dashboard, plus in-place Edit dashboard mode. */
 final class RideTab {
+    /** Fixed by v0.7 Task 1; Main implements it. */
     interface Host {
         Components ui();
         Session session();
-        String bikeName();
-        boolean hasSaved();
-        void connect();
-        void disconnect();
-        void open(UiState.Tab tab);
+        DashConfig dash();
+        /** Persists to "dashboard". */
+        void dash(DashConfig next);
+        /** The bike is connected and subscribed. */
+        boolean canStart();
+        void startOrStop();
+        boolean gpsChoice();
+        void gpsChoice(boolean on);
         Dashboard.Access access();
         void recover(Dashboard.Access reason);
-        DashConfig dash();
-        void dash(DashConfig config);
+        /** Connects to {@code key}; null means the most recent remembered bike, or opens Bike → Manage connection. */
+        void connect(String key);
+        void open(UiState.Tab tab);
+        void openBike(BikeTab.Screen screen);
         void rerender();
-        void editLogin();
+        String notice();
+        /** Display name for a device key, as on the Bike tab. */
+        String name(String key);
     }
 
     static final String NOTE = "Readings other than RPM are decoded experimentally and may be inaccurate.";
@@ -43,7 +51,7 @@ final class RideTab {
     private final Host host;
     private Dialog picker;
     private final List<Runnable> updaters = new ArrayList<>();
-    private boolean customizing;
+    private boolean editing;
     private String shape;
     private final RideModel.NameCache names = new RideModel.NameCache();
 
@@ -51,17 +59,17 @@ final class RideTab {
         this.host = host;
     }
 
-    boolean customizing() { return customizing; }
+    boolean editing() { return editing; }
 
-    void customizing(boolean on) {
-        if (customizing == on) return;
-        customizing = on;
+    void editing(boolean on) {
+        if (editing == on) return;
+        editing = on;
         host.rerender();
     }
 
     boolean back() {
-        if (!customizing) return false;
-        customizing(false);
+        if (!editing) return false;
+        editing(false);
         return true;
     }
 
@@ -82,10 +90,23 @@ final class RideTab {
 
     /** Bike name through the cache, so value refreshes make no binder call for an unchanged key. */
     private String bikeName() {
+        String key = bikeKey();
+        return key == null ? null : names.get(key, host::name);
+    }
+
+    /** Current, preferred, else most recent remembered bike. */
+    private String bikeKey() {
         Session s = host.session();
         if (s == null) return null;
-        String key = s.key() != null ? s.key() : s.preferred();
-        return names.get(key == null ? "" : key, k -> host.bikeName()); // "": Main falls back to the most recent bike
+        if (s.key() != null) return s.key();
+        if (s.preferred() != null) return s.preferred();
+        List<String> recent = s.recent.keys();
+        return recent.isEmpty() ? null : recent.get(0);
+    }
+
+    private boolean hasSaved() {
+        Session s = host.session();
+        return s != null && !s.recent.keys().isEmpty();
     }
 
     /** Everything that changes the page structure rather than a value; a change triggers a rerender. */
@@ -93,8 +114,9 @@ final class RideTab {
         Session s = host.session();
         if (s == null) return "none";
         boolean stale = s.subscribed() && reading("RPM").equals("—");
-        return customizing + "|" + status() + "|" + s.busy() + "|" + stale + "|" + host.access() + "|"
-                + host.hasSaved() + "|" + bikeName() + "|" + s.loggingIn() + "|" + s.needsLogin();
+        return editing + "|" + status() + "|" + s.busy() + "|" + stale + "|" + host.access() + "|"
+                + hasSaved() + "|" + bikeName() + "|" + s.loggingIn() + "|" + s.needsLogin() + "|" + host.canStart()
+                + "|" + host.gpsChoice() + "|" + host.notice();
     }
 
     void refresh() {
@@ -108,7 +130,8 @@ final class RideTab {
 
     // ---- render ----
 
-    void render(LinearLayout page) {
+    /** {@code bar} is Main's bottom action bar above the nav; Ride fills it with Start/Stop and GPS. */
+    void render(LinearLayout page, LinearLayout bar) {
         updaters.clear();
         names.clear();
         Components ui = host.ui();
@@ -119,7 +142,7 @@ final class RideTab {
             return;
         }
         DashConfig c = host.dash();
-        if (customizing) {
+        if (editing) {
             editBar(page);
             styles(page, c);
             TextView hint = ui.text(page, "Tap any outlined part to change it.", 13, Palette.MUTED);
@@ -129,7 +152,7 @@ final class RideTab {
             if (s.busy()) recordingBar(page);
             if (s.subscribed() && !s.reconnecting() && !s.loggingIn() && reading("RPM").equals("—"))
                 ui.banner(page, "No data from the bike for 2 seconds. Readings show — until packets return.", null, null);
-            if (s.needsLogin()) ui.banner(page, Session.NEEDS_LOGIN, "Add login", host::editLogin);
+            if (s.needsLogin()) ui.banner(page, Session.NEEDS_LOGIN, "Add login", () -> host.openBike(BikeTab.Screen.CONNECTION));
             Dashboard.Access a = host.access();
             if (a != null && a != Dashboard.Access.READY) ui.banner(page, recoveryText(a), a.action, () -> host.recover(a));
             customizeButton(page);
@@ -138,7 +161,10 @@ final class RideTab {
         tiles(page, c);
         TextView note = ui.text(page, NOTE, 13, Palette.MUTED);
         note.setPadding(0, ui.dp(4), 0, ui.dp(12));
-        if (!customizing) action(page, s);
+        if (!editing) {
+            action(page, s);
+            tripBar(bar, s);
+        }
         shape = shape();
         for (Runnable r : updaters) r.run();
     }
@@ -165,7 +191,7 @@ final class RideTab {
     }
 
     private static int statusColor(String status) {
-        if ("Live".equals(status)) return Palette.MINT;
+        if ("Live".equals(status)) return Palette.ACCENT;
         if (status.startsWith("No data") || status.startsWith("Reconnecting")
                 || status.startsWith("Logging in")) return Palette.GOLD;
         return Palette.MUTED;
@@ -192,7 +218,7 @@ final class RideTab {
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20));
         clp.leftMargin = ui.dp(6);
         bar.addView(chev, clp);
-        ui.tap(bar, label + ", " + st + ". Open Devices", () -> host.open(UiState.Tab.DEVICES));
+        ui.tap(bar, label + ", " + st + ". Open Bike", () -> host.open(UiState.Tab.BIKE));
         LinearLayout.LayoutParams lp = full();
         lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
         page.addView(bar, lp);
@@ -224,15 +250,15 @@ final class RideTab {
         Components ui = host.ui();
         LinearLayout r = ui.row();
         r.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView b = ui.text(null, "Customize", 14, Palette.MINT);
+        TextView b = ui.text(null, "Customize", 14, Palette.ACCENT);
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        Drawable pen = ui.icon(Components.ICON_EDIT, Palette.MINT);
+        Drawable pen = ui.icon(Components.ICON_EDIT, Palette.ACCENT);
         pen.setBounds(0, 0, ui.dp(18), ui.dp(18));
         b.setCompoundDrawablesRelative(pen, null, null, null);
         b.setCompoundDrawablePadding(ui.dp(6));
         b.setGravity(Gravity.CENTER_VERTICAL);
         b.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        ui.tap(b, "Customize dashboard", () -> customizing(true));
+        ui.tap(b, "Customize dashboard", () -> editing(true));
         r.addView(b, wrap());
         page.addView(r, full());
     }
@@ -240,7 +266,7 @@ final class RideTab {
     private void editBar(LinearLayout page) {
         Components ui = host.ui();
         LinearLayout bar = ui.row();
-        bar.setBackground(ui.shape(Palette.MINT_DIM, 16, Components.alpha(Palette.MINT, 0x66)));
+        bar.setBackground(ui.shape(Palette.ACCENT_DIM, 16, Components.alpha(Palette.ACCENT, 0x66)));
         bar.setPadding(ui.dp(14), ui.dp(6), ui.dp(8), ui.dp(6));
         TextView t = ui.text(null, "Customize dashboard", 16, Palette.TEXT);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -254,7 +280,7 @@ final class RideTab {
         LinearLayout.LayoutParams rlp = wrap();
         rlp.rightMargin = ui.dp(Components.GAP_DP);
         bar.addView(reset, rlp);
-        Button done = ui.button(null, "Done", Components.Kind.PRIMARY, () -> customizing(false));
+        Button done = ui.button(null, "Done", Components.Kind.PRIMARY, () -> editing(false));
         bar.addView(done, wrap());
         LinearLayout.LayoutParams lp = full();
         lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
@@ -270,11 +296,11 @@ final class RideTab {
         for (int i = 0; i < all.length; i++) {
             DashConfig.Style st = all[i];
             boolean sel = st == c.style;
-            int color = sel ? Palette.MINT : Palette.MUTED;
+            int color = sel ? Palette.ACCENT : Palette.MUTED;
             LinearLayout item = ui.column();
             item.setGravity(Gravity.CENTER);
             item.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
-            item.setBackground(ui.shape(sel ? Palette.MINT_DIM : Palette.SURFACE, 14, sel ? Palette.MINT : Palette.LINE));
+            item.setBackground(ui.shape(sel ? Palette.ACCENT_DIM : Palette.SURFACE, 14, sel ? Palette.ACCENT : Palette.LINE));
             Thumb th = new Thumb(ui, st, color);
             th.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(th, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(28)));
@@ -329,7 +355,7 @@ final class RideTab {
             LinearLayout left = ui.column(), right = ui.column();
             ring(left, m);
             ring(right, sec);
-            if (customizing) {
+            if (editing) {
                 LinearLayout.LayoutParams l1 = weight();
                 l1.rightMargin = ui.dp(6);
                 r.addView(outlined(left, c, false, m), l1);
@@ -372,11 +398,11 @@ final class RideTab {
             default: horizon(mainPart, m, sec); break;
         }
         LinearLayout secPart = null;
-        if (c.style != DashConfig.Style.HORIZON || customizing) {
+        if (c.style != DashConfig.Style.HORIZON || editing) {
             secPart = ui.column();
             secondCard(secPart, sec);
         }
-        if (customizing) {
+        if (editing) {
             LinearLayout.LayoutParams lp = full();
             lp.topMargin = ui.dp(6);
             lp.bottomMargin = ui.dp(Components.GAP_DP + 8);
@@ -415,7 +441,7 @@ final class RideTab {
         bindValue(big, m.key);
         ui.caption(left, unitLabel(m));
         r.addView(left, weight());
-        if (!customizing) {
+        if (!editing) {
             LinearLayout right = ui.column();
             right.setGravity(Gravity.END);
             TextView two = ui.number(right, "—", 40, Palette.TEXT);
@@ -462,11 +488,11 @@ final class RideTab {
         Components ui = host.ui();
         String slot = RideModel.slot(c.style, second);
         LinearLayout box = ui.column();
-        box.setBackground(dashed(Components.alpha(Palette.MINT, 0xBF)));
+        box.setBackground(dashed(Components.alpha(Palette.ACCENT, 0xBF)));
         box.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), 0);
-        TextView tag = ui.text(null, slot + " · " + r.label + " ▾", 13, Palette.MINT);
+        TextView tag = ui.text(null, slot + " · " + r.label + " ▾", 13, Palette.ACCENT);
         tag.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tag.setBackground(ui.shape(Palette.MINT_DIM, 999, Components.alpha(Palette.MINT, 0x66)));
+        tag.setBackground(ui.shape(Palette.ACCENT_DIM, 999, Components.alpha(Palette.ACCENT, 0x66)));
         tag.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
         tag.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams tlp = wrap();
@@ -481,7 +507,7 @@ final class RideTab {
 
     private void tiles(LinearLayout page, DashConfig c) {
         Components ui = host.ui();
-        if (c.tiles.isEmpty() && !customizing) return;
+        if (c.tiles.isEmpty() && !editing) return;
         TextView head = ui.caption(page, "Readings");
         head.setPadding(0, ui.dp(4), 0, ui.dp(8));
         List<View> cells = new ArrayList<>();
@@ -489,8 +515,8 @@ final class RideTab {
             DashConfig.Reading r = DashConfig.tile(c.tiles.get(i));
             if (r != null) cells.add(tile(r, i));
         }
-        if (customizing && !c.full()) cells.add(addTile());
-        int gap = ui.dp(customizing ? 14 : 10);
+        if (editing && !c.full()) cells.add(addTile());
+        int gap = ui.dp(editing ? 14 : 10);
         for (int i = 0; i < cells.size(); i += 2) {
             LinearLayout r = ui.row();
             r.setGravity(Gravity.TOP);
@@ -528,10 +554,10 @@ final class RideTab {
             updaters.add(() -> bar.set(UiState.fraction(UiState.number(reading(r.key)), 0, 100),
                     UiState.value(r.key, reading(r.key)) + " " + r.unit, r.label));
         }
-        if (!customizing) return card;
+        if (!editing) return card;
 
         FrameLayout box = new FrameLayout(ui.activity());
-        box.setBackground(dashed(Components.alpha(Palette.MINT, 0xBF)));
+        box.setBackground(dashed(Components.alpha(Palette.ACCENT, 0xBF)));
         int p = ui.dp(3);
         box.setPadding(p, p, p, p);
         box.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -558,7 +584,7 @@ final class RideTab {
 
     private View addTile() {
         Components ui = host.ui();
-        TextView t = ui.text(null, "+ Add reading", 15, Palette.MINT);
+        TextView t = ui.text(null, "+ Add reading", 15, Palette.ACCENT);
         t.setGravity(Gravity.CENTER);
         t.setBackground(dashed(Palette.LINE));
         t.setMinHeight(ui.dp(76));
@@ -608,7 +634,7 @@ final class RideTab {
             TextView val = ui.number(null, live, 14, Palette.MUTED);
             val.setTypeface(Typeface.DEFAULT);
             row.addView(val, wrap());
-            TextView check = ui.text(null, sel ? "✓" : "", 16, Palette.MINT);
+            TextView check = ui.text(null, sel ? "✓" : "", 16, Palette.ACCENT);
             check.setTypeface(Typeface.DEFAULT_BOLD);
             check.setGravity(Gravity.CENTER);
             row.addView(check, new LinearLayout.LayoutParams(ui.dp(28), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -644,8 +670,8 @@ final class RideTab {
                 host.dash(host.dash().move(index, 1));
                 host.rerender();
             });
-            if (index == 0) { earlier.setEnabled(false); earlier.setAlpha(0.4f); }
-            if (index >= tiles.tiles.size() - 1) { later.setEnabled(false); later.setAlpha(0.4f); }
+            if (index == 0) earlier.setEnabled(false);
+            if (index >= tiles.tiles.size() - 1) later.setEnabled(false);
             LinearLayout.LayoutParams e = weight();
             e.rightMargin = ui.dp(Components.GAP_DP / 2);
             moves.addView(earlier, e);
@@ -668,19 +694,41 @@ final class RideTab {
 
     // ---- bottom action ----
 
+    /** Connect when offline; disconnecting lives in Bike → Manage connection. */
     private void action(LinearLayout page, Session s) {
         Components ui = host.ui();
         if (s.linked() || s.reconnecting()) {
-            if (s.busy()) {
-                TextView w = ui.text(page, "A trip is recording. Disconnecting ends it.", 13, Palette.GOLD);
-                w.setPadding(0, 0, 0, ui.dp(4));
-            }
-            ui.button(page, "Disconnect", Components.Kind.OUTLINE, host::disconnect);
+            ui.button(page, "Manage connection", Components.Kind.NEUTRAL, () -> host.openBike(BikeTab.Screen.CONNECTION));
         } else {
             String name = bikeName();
-            String label = !host.hasSaved() ? "Choose device" : name == null ? "Connect" : "Connect to " + name;
-            ui.button(page, label, Components.Kind.PRIMARY, host::connect);
+            String label = !hasSaved() ? "Choose device" : name == null ? "Connect" : "Connect to " + name;
+            ui.button(page, label, Components.Kind.PRIMARY, () -> host.connect(null));
         }
+        String notice = host.notice();
+        if (notice != null) ui.text(page, notice, 14, Palette.GOLD);
+    }
+
+    /** Main's bottom bar: Start trip or Stop recording, plus the phone GPS choice. */
+    private void tripBar(LinearLayout bar, Session s) {
+        if (bar == null) return;
+        Components ui = host.ui();
+        LinearLayout row = ui.buttonRow(null);
+        Button main;
+        if (s.busy()) {
+            main = ui.button(row, s.arming() ? "Preparing…" : "Stop recording", Components.Kind.RECORD, host::startOrStop);
+        } else {
+            main = ui.button(row, "Start trip", Components.Kind.PRIMARY, host::startOrStop);
+            main.setEnabled(host.canStart());
+        }
+        bar.addView(row, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        boolean gps = host.gpsChoice();
+        View g = ui.iconButton(bar, Components.ICON_GPS, gps ? "Phone GPS, on" : "Phone GPS, off",
+                gps ? Components.Kind.OUTLINE : Components.Kind.NEUTRAL, () -> {
+                    host.gpsChoice(!host.gpsChoice());
+                    host.rerender();
+                });
+        g.setEnabled(!s.busy());
+        if (s.busy()) g.setContentDescription((gps ? "Phone GPS, on" : "Phone GPS, off") + ", fixed while recording");
     }
 
     // ---- style thumbnails ----

@@ -23,6 +23,11 @@ final class TripsTab {
         void openTrip(TripScreen.Saved trip);
         String notice();
         void rerender();
+        /** Persists to "auto-trips". */
+        boolean autoTrips();
+        void autoTrips(boolean on);
+        /** Null while loading; same order as trips(); an entry is null for old trips without a summary. */
+        List<TripStats.Summary> summaries();
     }
 
     private final Host host;
@@ -88,7 +93,7 @@ final class TripsTab {
             ui.button(card, "Stop recording", Components.Kind.RECORD, host::startOrStop);
         }
         String message = session.message();
-        if (message != null && !message.isEmpty()) ui.text(page, message, 14, session.recording() ? Palette.MINT : Palette.MUTED);
+        if (message != null && !message.isEmpty()) ui.text(page, message, 14, session.recording() ? Palette.ACCENT : Palette.MUTED);
         String notice = host.notice();
         if (notice != null) ui.text(page, notice, 14, Palette.GOLD);
 
@@ -110,6 +115,11 @@ final class TripsTab {
             }
         }
         ui.text(page, "Trips stay private on this phone and are excluded from backup.", 13, Palette.MUTED);
+    }
+
+    /** Closes the records screen; false when there is nothing to close (none yet in Task 1). */
+    boolean back() {
+        return false;
     }
 
     /** Timer, rows saved and GPS state; rebuilds the page when recording starts or stops. */
@@ -137,8 +147,7 @@ final class TripsTab {
     }
 
     private static void enable(Button b, boolean on) {
-        b.setEnabled(on);
-        b.setAlpha(on ? 1f : .5f);
+        b.setEnabled(on); // Components greys disabled buttons
     }
 
     /** The subtitle already carries the state word; the colour only repeats it. */

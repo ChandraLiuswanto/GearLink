@@ -6,12 +6,16 @@ final class UiState {
     private UiState() {}
 
     enum Tab {
-        RIDE("Ride"), TRIPS("Trips"), DATA("Data"), DEVICES("Devices");
+        RIDE("Ride"), TRIPS("Trips"), BIKE("Bike");
         final String label;
         Tab(String label) { this.label = label; }
+        /** Saved ordinal to tab; v0.6 ordinals 2 (Data) and 3 (Devices) open Bike, anything else unknown opens Ride. */
         static Tab restore(int ordinal) {
-            Tab[] all = values();
-            return ordinal < 0 || ordinal >= all.length ? RIDE : all[ordinal];
+            switch (ordinal) {
+                case 1: return TRIPS;
+                case 2: case 3: return BIKE;
+                default: return RIDE;
+            }
         }
     }
 

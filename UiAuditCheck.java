@@ -60,12 +60,11 @@ public class UiAuditCheck {
         assert !gauge.contains("ValueAnimator.of") && !gauge.contains("ObjectAnimator") : "Gauge animates";
         n++;
 
-        // 5. No EXP pills; the plain experimental note on Ride and Data.
+        // 5. No EXP pills; the plain experimental note on Data (Ride's note: RideAuditCheck).
         for (String f : production) {
             String s = read(f);
             assert !s.contains("\"EXP\"") && !s.contains("\"exp\"") : f + " has an EXP literal";
         }
-        assert read("RideTab.java").contains(NOTE) : "Ride note";
         assert read("DataTab.java").contains(NOTE) : "Data note";
         n++;
 
@@ -79,26 +78,17 @@ public class UiAuditCheck {
         assert read("res/values/themes.xml").contains("windowSplashScreenAnimationDuration") : "splash duration";
         n++;
 
-        // 8. Notification-denied note uses the banner component.
-        assert read("TripsTab.java").replaceAll("\\s+", " ").contains("ui.banner(card, \"Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.\"")
-                : "notification banner";
-        n++;
-
-        // 9. Ride caches the bike name and guards value text.
-        String ride = read("RideTab.java");
-        assert ride.contains("RideModel.NameCache") && ride.contains("RideModel.changed(") : "ride cache";
-        n++;
+        // 8 and 9 moved: the Trips notification banner to TripsAuditCheck, the Ride name cache to RideAuditCheck.
 
         // 10. Devices buttons come from Dashboard.deviceActions.
         assert read("DevicesTab.java").contains("Dashboard.deviceActions(") : "device actions";
         n++;
 
-        // 11. Devices and Ride show the bike login state.
+        // 11. Devices shows the bike login state (Ride's login banner: RideAuditCheck).
         String devices = read("DevicesTab.java");
         for (String want : new String[]{"\"Not set · needed if the bike sends no data\"", "\"Saved · \"", "BikeLogin.shortUnit(", "Session.NEEDS_LOGIN", "\"Add login\""}) {
             assert devices.contains(want) : "Devices lacks " + want;
         }
-        assert ride.contains("Session.NEEDS_LOGIN") && ride.contains("\"Add login\"") : "Ride login banner";
         n++;
 
         // 12. Main has the Bike login sheet; BikeLogin has the spec errors.

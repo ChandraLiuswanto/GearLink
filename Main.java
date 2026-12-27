@@ -25,6 +25,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -37,31 +38,33 @@ import java.util.*;
 import java.util.concurrent.Executor;
 
 /** The shell: lifecycle, bottom navigation, permissions, sheets, exports and every tab's Host. */
-public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripScreen.Host, DataTab.Host, DevicesTab.Host {
+public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripScreen.Host, BikeTab.Host {
     private static final String NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
     private static final int ROLLING = 5, TRIP_CSV = 11, TRIP_ZIP = 12, PERMISSIONS = 1, START_PERMISSIONS = 2, CAMERA_PERMISSION = 3;
     private static final String CAMERA = "android.permission.CAMERA";
     private static final String CAMERA_OFF = "Camera access is off. Paste the QR text instead.";
-    private static final int[] ICONS = { Components.ICON_RIDE, Components.ICON_TRIPS, Components.ICON_DATA, Components.ICON_DEVICES };
+    private static final int[] ICONS = { Components.ICON_RIDE, Components.ICON_TRIPS, Components.ICON_BIKE };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<Dialog> dialogs = new ArrayList<>();
     private Components components;
     private RecorderService service;
     private Session session;
-    private boolean resumed, permissionDenied, exporting, exportZip, restoreCustomize;
+    private boolean resumed, permissionDenied, exporting, exportZip, restoreEditing;
     /** Set by each onStart; the first service bind after it auto-connects once. */
     private boolean autoConnectDue;
     private UiState.Tab tab = UiState.Tab.RIDE;
     private String notice, exportPath, reviewPath, tripsStamp;
     private Session.PendingStart pendingStart = new Session.PendingStart();
     private List<TripScreen.Saved> trips;
+    private List<TripStats.Summary> summaries;
+    private BikeTab.Screen bikeScreen = BikeTab.Screen.MAIN;
     private TripScreen review;
     private RideTab rideTab;
     private TripsTab tripsTab;
-    private DataTab dataTab;
-    private DevicesTab devicesTab;
-    private LinearLayout page, nav, root;
+    private BikeTab bikeTab;
+    private LinearLayout page, nav, root, bar;
+    private FrameLayout body;
     private ScrollView scroll;
     private String[] exportRows;
     private Object backCallback;
@@ -93,13 +96,12 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             if (rideTab == null) {
                 rideTab = new RideTab(Main.this);
                 tripsTab = new TripsTab(Main.this);
-                dataTab = new DataTab(Main.this);
-                devicesTab = new DevicesTab(Main.this);
+                bikeTab = new BikeTab(Main.this);
             }
             if (reviewPath != null && review == null && new File(reviewPath).isDirectory()) review = new TripScreen(Main.this, new File(reviewPath));
             reviewPath = null;
-            if (restoreCustomize && review == null && tab == UiState.Tab.RIDE) rideTab.customizing(true);
-            restoreCustomize = false;
+            if (restoreEditing && review == null && tab == UiState.Tab.RIDE) rideTab.editing(true);
+            restoreEditing = false;
             loadTrips();
             render();
             startPending();
@@ -119,8 +121,11 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         super.onCreate(state);
         components = new Components(this);
         if (state != null) {
-            tab = UiState.Tab.restore(state.getInt("tab5", 0));
-            restoreCustomize = state.getBoolean("customize");
+            tab = state.containsKey("tab7") ? UiState.Tab.values()[Math.max(0, Math.min(UiState.Tab.values().length - 1, state.getInt("tab7")))]
+                    : UiState.Tab.restore(state.getInt("tab5", 0));
+            restoreEditing = state.getBoolean("editing", state.getBoolean("customize"));
+            String screen = state.getString("bikeScreen");
+            if (screen != null) try { bikeScreen = BikeTab.Screen.valueOf(screen); } catch (IllegalArgumentException ignored) { }
             notice = state.getString("notice");
             exportPath = state.getString("exportPath");
             exportZip = state.getBoolean("exportZip");
@@ -140,22 +145,29 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             nav.setPadding(components.dp(8), components.dp(4), components.dp(8), components.dp(4) + safe.bottom);
             return WindowInsets.CONSUMED;
         });
+        body = new FrameLayout(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        scroll.setClipToPadding(false);
+        body.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        bar = components.bottomBar(body);
+        // The page keeps clear of Ride's bottom action bar so content never sits under it.
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> padForBar());
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         nav = components.row();
         nav.setBackgroundColor(Palette.NAV);
         nav.setPadding(components.dp(8), components.dp(4), components.dp(8), components.dp(4));
         root.addView(nav, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
-        if (Build.VERSION.SDK_INT >= 33) backCallback = (OnBackInvokedCallback) this::handleBack;
+        if (Build.VERSION.SDK_INT >= 33) backCallback = (OnBackInvokedCallback) this::onBack;
         render();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putInt("tab5", tab.ordinal());
-        out.putBoolean("customize", rideTab != null ? rideTab.customizing() : restoreCustomize);
+        out.putInt("tab7", tab.ordinal());
+        out.putBoolean("editing", rideTab != null ? rideTab.editing() : restoreEditing);
+        out.putString("bikeScreen", bikeScreen.name());
         out.putString("notice", notice);
         out.putString("exportPath", exportPath);
         out.putBoolean("exportZip", exportZip);
@@ -244,11 +256,25 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             closeTrip();
             return true;
         }
-        return tab == UiState.Tab.RIDE && rideTab != null && rideTab.back();
+        if (tab == UiState.Tab.RIDE) return rideTab != null && rideTab.back();
+        if (tab == UiState.Tab.TRIPS) return tripsTab != null && tripsTab.back();
+        if (tab == UiState.Tab.BIKE && bikeTab != null) {
+            if (bikeTab.back()) return true;
+            if (bikeScreen != BikeTab.Screen.MAIN) {
+                openBike(BikeTab.Screen.MAIN);
+                return true;
+            }
+        }
+        return false;
     }
 
+    /** Claims Back whenever a tab may close something itself; unused Back falls through in onBack(). */
     private boolean wantsBack() {
-        return review != null || (tab == UiState.Tab.RIDE && rideTab != null && rideTab.customizing());
+        if (review != null) return true;
+        if (tab == UiState.Tab.RIDE) return rideTab != null && rideTab.editing();
+        // TripsTab has no query for its records screen, so Trips always claims Back and falls through when unused.
+        if (tab == UiState.Tab.TRIPS) return true;
+        return tab == UiState.Tab.BIKE && bikeScreen != BikeTab.Screen.MAIN;
     }
 
     private void setBackCallback(boolean on) {
@@ -257,6 +283,14 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         if (on) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, (OnBackInvokedCallback) backCallback);
         else d.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
         backRegistered = on;
+    }
+
+    /** API 33+ callback; a Back no screen used leaves GearLink as the system would. */
+    @SuppressWarnings("deprecation")
+    private void onBack() {
+        if (handleBack()) return;
+        setBackCallback(false);
+        super.onBackPressed();
     }
 
     @SuppressWarnings("deprecation")
@@ -320,21 +354,22 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     @Override public Executor files() { return RecorderService.FILES; }
 
     @Override public void open(UiState.Tab next) {
-        if (rideTab != null && rideTab.customizing()) rideTab.customizing(false);
+        if (rideTab != null && rideTab.editing()) rideTab.editing(false);
+        if (next == UiState.Tab.BIKE && tab != UiState.Tab.BIKE) bikeScreen = BikeTab.Screen.MAIN;
         tab = next;
         review = null;
         render(0);
     }
 
-    // ---- ride and devices ----
-
-    @Override public String bikeName() {
-        if (session == null) return null;
-        String key = session.preferred() != null ? session.preferred() : mostRecent();
-        return key == null ? null : name(key);
+    @Override public void openBike(BikeTab.Screen screen) {
+        if (rideTab != null && rideTab.editing()) rideTab.editing(false);
+        tab = UiState.Tab.BIKE;
+        bikeScreen = screen == null ? BikeTab.Screen.MAIN : screen;
+        review = null;
+        render(0);
     }
 
-    @Override public boolean hasSaved() { return mostRecent() != null; }
+    // ---- ride and bike ----
 
     @Override public DashConfig dash() { return service == null ? DashConfig.defaults() : service.dash(); }
 
@@ -343,14 +378,17 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         render();
     }
 
-    @Override public void connect() {
-        String saved = mostRecent();
-        if (saved == null || session == null || !session.paired(saved)) open(UiState.Tab.DEVICES);
-        else connect(saved);
-    }
-
     @Override public void connect(String key) {
         if (session == null) return;
+        if (key == null) {
+            // Ride's one-tap connect: the most recent remembered bike, else the connection screen.
+            String saved = mostRecent();
+            if (saved == null || !session.paired(saved)) {
+                openBike(BikeTab.Screen.CONNECTION);
+                return;
+            }
+            key = saved;
+        }
         if (!session.paired(key)) {
             recover(access() != Dashboard.Access.READY ? access() : Dashboard.Access.PAIRING);
             return;
@@ -391,13 +429,22 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         return keys.isEmpty() ? null : keys.get(0);
     }
 
-    // ---- bike login ----
+    // ---- calibration and health (RecorderService also updates Session live) ----
 
-    @Override public void editLogin() {
-        if (session == null) return;
-        String key = session.key() != null ? session.key() : mostRecent();
-        if (key != null) editLogin(key);
+    @Override public ThrottleCal calibration(String key) { return service == null || key == null ? null : service.calibration(key); }
+
+    @Override public void calibration(String key, ThrottleCal cal) {
+        if (service == null || key == null) return;
+        service.calibration(key, cal);
+        render();
     }
+
+    @Override public List<HealthLog.Entry> health(String key) {
+        if (service == null || key == null) return Collections.<HealthLog.Entry>emptyList();
+        return service.health(key);
+    }
+
+    // ---- bike login ----
 
     @Override public void editLogin(String key) {
         if (key == null) return;
@@ -514,6 +561,14 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     @Override public boolean notificationsAllowed() { return getSystemService(NotificationManager.class).areNotificationsEnabled(); }
     @Override public boolean canStart() { return session != null && session.preferred() != null; }
     @Override public List<TripScreen.Saved> trips() { return trips; }
+    @Override public List<TripStats.Summary> summaries() { return summaries; }
+    @Override public boolean autoTrips() { return service != null && service.autoTrips(); }
+
+    @Override public void autoTrips(boolean on) {
+        if (service == null) return;
+        service.autoTrips(on);
+        render();
+    }
 
     @Override public void startOrStop() {
         if (session == null || service == null) return;
@@ -524,7 +579,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         String key = session.preferred();
         if (key == null || !session.paired(key)) {
             notice = "Choose a paired bike before starting a trip.";
-            open(UiState.Tab.DEVICES);
+            openBike(BikeTab.Screen.CONNECTION);
             return;
         }
         List<String> ask = new ArrayList<>();
@@ -557,9 +612,13 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         // Same executor as recovery and finishing, so recovered trips are sealed before they are listed.
         RecorderService.IO.execute(() -> {
             List<TripScreen.Saved> found = TripScreen.Saved.list(dir);
+            // Same order as trips(); null for old trips without a summary file.
+            List<TripStats.Summary> sums = new ArrayList<>();
+            for (TripScreen.Saved t : found) sums.add(TripStats.Summary.parse(TripStore.summaryOf(t.dir)));
             ui.post(() -> {
                 if (isDestroyed()) return;
                 trips = found;
+                summaries = sums;
                 if (review == null && tab == UiState.Tab.TRIPS) render();
             });
         });
@@ -638,8 +697,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         switch (tab) {
             case RIDE: rideTab.refresh(); break;
             case TRIPS: tripsTab.refresh(); break;
-            case DATA: dataTab.refresh(); break;
-            default: devicesTab.refresh();
+            default: bikeTab.refresh();
         }
     }
 
@@ -658,19 +716,30 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         page.setPadding(pad, components.dp(16), pad, pad);
         scroll.removeAllViews();
         scroll.addView(page);
+        bar.removeAllViews();
         if (session == null || rideTab == null) {
             android.widget.TextView t = components.text(page, "Starting…", 16, Palette.MUTED);
             t.setGravity(Gravity.CENTER);
         } else if (review != null) review.render(page);
         else switch (tab) {
-            case RIDE: rideTab.render(page); break;
+            case RIDE: rideTab.render(page, bar); break;
             case TRIPS: tripsTab.render(page); break;
-            case DATA: dataTab.render(page); break;
-            default: devicesTab.render(page);
+            default: bikeTab.render(page, bikeScreen);
         }
+        // The bottom bar shows only on Ride, and only when RideTab filled it.
+        bar.setVisibility(review == null && tab == UiState.Tab.RIDE && bar.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        padForBar();
         setBackCallback(wantsBack());
         LinearLayout displayedPage = page;
         scroll.post(() -> { if (!isDestroyed() && page == displayedPage) scroll.scrollTo(0, target); });
+    }
+
+    /** Bottom padding under the page equal to the visible bar's height. */
+    private void padForBar() {
+        if (page == null) return;
+        int pad = components.dp(20);
+        int extra = bar.getVisibility() == View.VISIBLE ? bar.getHeight() : 0;
+        if (page.getPaddingBottom() != pad + extra) page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), pad + extra);
     }
 
     // ---- exports ----

@@ -27,6 +27,8 @@ public final class TripStore {
     static final String[] STREAMS = {"ecu", "gps", "events"};
     /** v0.7: saved TripStats.Summary text, and the marker of an automatically started trip. */
     static final String SUMMARY = "summary", AUTO = "auto";
+    /** Bike key the trip was armed for; distinct from BIKE ("bike-info.json", the bike's info snapshot). */
+    static final String BIKE_KEY = "bike-key";
     private static final int FRAME = 4 + 1 + 8;
     private static final String JOURNAL = "journal", COMMIT = "commit", ACTIVE = "active", START = "start",
             HEADER = "header", STARTUP = "startup", BIKE = "bike-info.json", TRIP = "trip.json";
@@ -98,6 +100,21 @@ public final class TripStore {
 
     static boolean auto(File dir) { return new File(dir, AUTO).isFile(); }
 
+    /** Records the bike key this trip was armed for. */
+    void markBike(String key) throws IOException {
+        if (key != null && !key.trim().isEmpty()) atomic(new File(dir, BIKE_KEY), key.trim() + "\n");
+    }
+
+    /** The bike key the trip was armed for, or null when unknown (older trips, unreadable file). */
+    static String bikeOf(File dir) {
+        File f = new File(dir, BIKE_KEY);
+        if (!f.isFile()) return null;
+        try {
+            String k = text(f).trim();
+            return k.isEmpty() ? null : k;
+        } catch (IOException e) { return null; }
+    }
+
     /** Replays the committed 0x1 rows through TripStats with the standard throttle formula. */
     static TripStats stats(File dir) throws IOException {
         TripStats t = new TripStats();
@@ -139,7 +156,9 @@ public final class TripStore {
         try { utc = Long.parseLong(text(new File(dir, START)).split("\n")[0].trim()); } catch (RuntimeException ignored) { }
         long[] last = {0};
         scan(dir, -1, committed(dir), (stream, ms, line) -> { if (ms > last[0]) last[0] = ms; });
-        atomic(new File(dir, SUMMARY), t.summary(utc, true, last[0]).save());
+        TripStats.Summary s = t.summary(utc, true, last[0]);
+        s.bike = bikeOf(dir);
+        atomic(new File(dir, SUMMARY), s.save());
     }
     public long saved() { return saved; }
     public boolean failed() { return failed; }
@@ -300,7 +319,7 @@ public final class TripStore {
     public static void delete(File dir) throws IOException {
         if (!isTrip(dir)) throw new IOException("Not a trip");
         if (new File(dir, ACTIVE).exists()) throw new IOException("Trip is still recording");
-        Set<String> own = new HashSet<String>(Arrays.asList(JOURNAL, COMMIT, START, HEADER, STARTUP, BIKE, TRIP, SUMMARY, AUTO));
+        Set<String> own = new HashSet<String>(Arrays.asList(JOURNAL, COMMIT, START, HEADER, STARTUP, BIKE, TRIP, SUMMARY, AUTO, BIKE_KEY));
         File[] files = dir.listFiles();
         if (files != null) for (File f : files) {
             String name = f.getName();

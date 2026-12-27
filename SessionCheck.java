@@ -2072,6 +2072,7 @@ public class SessionCheck {
         m.s.stopTrip(m.host.trip, "Stopped by user");
         TripStats.Summary ms = TripStats.Summary.parse(TripStore.summaryOf(md));
         ok(md.exists() && ms != null && !ms.auto && ms.km > 0.25 && ms.km < 0.35 && !TripStore.auto(md), "manual short trip kept");
+        ok(BIKE.equals(ms.bike) && BIKE.equals(TripStore.bikeOf(md)), "manual trip summary and folder carry the bike key");
         ok(m.host.healths.size() == 1 && BIKE.equals(m.host.healthKey), "health entry for a kept trip");
         // Auto trip of 0.6 km: kept, marked auto.
         Rig k = auto();
@@ -2082,6 +2083,7 @@ public class SessionCheck {
         k.s.disconnect("Disconnected. Reconnect when ready.");
         TripStats.Summary ks = TripStats.Summary.parse(TripStore.summaryOf(kd));
         ok(kd.exists() && ks != null && ks.auto && ks.km >= 0.5 && TripStore.auto(kd), "long auto trip kept");
+        ok(BIKE.equals(ks.bike) && BIKE.equals(TripStore.bikeOf(kd)), "auto trip summary and folder carry the bike key");
         eq(k.s.lastTrip(), kd);
     }
 
@@ -2116,6 +2118,20 @@ public class SessionCheck {
         Object ol = o.subscribe(BIKE);
         o.feed(ol, 1, engine(1200, 0, 191, 20));
         ok(!o.s.busy() && !o.s.autoTrips, "setting off");
+        // Stop while an auto trip is still arming counts as a manual stop.
+        Rig w = auto();
+        w.queueIo = true;
+        Object wl = w.subscribe(BIKE);
+        w.feed(wl, 1, engine(1200, 0, 191, 20));
+        ok(w.s.arming() && w.s.autoTrip(), "auto trip arming");
+        w.s.stopTrip(w.s.tripGeneration(), "Stopped by user");
+        w.drain();
+        w.drain();
+        w.advance(500);
+        w.feed(wl, 1, engine(1200, 0, 191, 20));
+        w.drain();
+        w.drain();
+        ok(!w.s.busy() && !w.s.arming() && TripStore.list(w.root).isEmpty(), "no new auto trip after a stop while arming");
     }
 
     static byte[] engineFi(int rpm, int speed, int count, int code) {

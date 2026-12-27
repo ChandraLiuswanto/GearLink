@@ -759,6 +759,7 @@ final class Session {
             TripStore opened;
             try { opened = disk.open(utc, gps, Meter.header, startup); } catch (IOException | RuntimeException e) { opened = null; }
             if (opened != null && auto) try { opened.markAuto(); } catch (IOException | RuntimeException ignored) { }
+            if (opened != null) try { opened.markBike(k); } catch (IOException | RuntimeException ignored) { }
             final TripStore s = opened;
             main.execute(() -> armed(gen, s, attach, k, gps));
         });
@@ -867,6 +868,7 @@ final class Session {
         if (gen != tripGeneration) return false;
         if (arming) {
             arming = false;
+            arm.manualStop(); // an auto trip stopped while arming must not restart on the next telemetry
             message = reason;
             host.idle(reason);
             host.changed();
@@ -903,6 +905,7 @@ final class Session {
         tripAuto = false;
         boolean keep = AutoTrip.keep(auto, st.distanceKm());
         TripStats.Summary summary = st.summary(tripUtc, auto, ms);
+        summary.bike = tripKey;
         lastTrip = keep ? s.dir() : null;
         lastDuration = ms;
         lastRows = s.saved();

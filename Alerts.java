@@ -10,10 +10,14 @@ final class Alerts {
     Kind cand; long candSince = -1; // pending raise
     long okSince = -1; // pending clear
     String fiActive; int prevCount = -1;
+    static final long MAX_GAP = 2000; // a longer gap between samples restarts the hold timers
+    long lastMs = -1;
 
     List<String> feed(long ms, double battery, int rpm, String fiCode, int fiCount, boolean fresh) {
         List<String> ev = new ArrayList<>();
-        if (!fresh) return ev;
+        if (!fresh) { cand = null; okSince = -1; lastMs = -1; return ev; }
+        if (lastMs < 0 || ms - lastMs > MAX_GAP || ms < lastMs) { cand = null; okSince = -1; }
+        lastMs = ms;
         if (battery > 0) {
             Kind now = battery > 15.0 ? Kind.HIGH_VOLTAGE : (battery < 13.0 && rpm >= 3000 ? Kind.NOT_CHARGING : null);
             if (now != null) {
@@ -37,7 +41,7 @@ final class Alerts {
         }
         boolean rose = prevCount >= 0 && fiCount > prevCount;
         if (fiCode != null) {
-            if (fiCode.equals("0000")) fiActive = null;
+            if (fiCode.equals("0000")) { fiActive = null; if (rose) ev.add("fi_code"); }
             else if (fiActive == null || !fiActive.equals(fiCode) || rose) { fiActive = fiCode; ev.add("fi_code"); }
         }
         if (fiCount >= 0) prevCount = fiCount;

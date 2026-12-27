@@ -12,7 +12,14 @@ public class StoreCheck {
     static void ok(boolean c, String what) { if (!c) throw new AssertionError(what); n++; }
     static void eq(Object a, Object b) { if (!String.valueOf(a).equals(String.valueOf(b))) throw new AssertionError(a + " != " + b); n++; }
 
-    static final List<File> temps = new ArrayList<File>();
+    static final List<File> temps = Collections.synchronizedList(new ArrayList<File>());
+
+    /** Removes every temp dir; runs in finally and again from a shutdown hook so failed runs leave nothing in /tmp. */
+    static void cleanup() {
+        List<File> all;
+        synchronized (temps) { all = new ArrayList<File>(temps); temps.clear(); }
+        for (File t : all) wipe(t);
+    }
 
     static File tmp() throws IOException {
         File d = File.createTempFile("gearlink-store", "");
@@ -67,12 +74,16 @@ public class StoreCheck {
 
     public static void main(String[] x) throws Exception {
         long start = System.nanoTime();
-        journal();
-        exports();
-        timed();
-        replay();
-        autoRecovery();
-        for (File t : temps) wipe(t);
+        Runtime.getRuntime().addShutdownHook(new Thread(StoreCheck::cleanup));
+        try {
+            journal();
+            exports();
+            timed();
+            replay();
+            autoRecovery();
+        } finally {
+            cleanup();
+        }
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 
@@ -430,6 +441,8 @@ public class StoreCheck {
         File root = tmp();
         TripStore longAuto = TripStore.open(root, 9000, false, H, "");
         longAuto.markAuto();
+        longAuto.markBike("AA:BB:CC:DD:EE:01");
+        ok("AA:BB:CC:DD:EE:01".equals(TripStore.bikeOf(longAuto.dir())), "bike key file");
         long rl = drive(longAuto, 9000, 36, 60_000);
         TripStore shortAuto = TripStore.open(root, 9100, false, H, "");
         shortAuto.markAuto();
@@ -449,7 +462,7 @@ public class StoreCheck {
         TripStore.recover(root);
         TripStats.Summary s = TripStats.Summary.parse(TripStore.summaryOf(longAuto.dir()));
         ok(longAuto.dir().isDirectory() && s != null && s.auto && s.startUtc == 9000 && Math.abs(s.km - 0.6) < 1e-9
-                && Math.abs(s.minutes - 1.0) < 1e-9, "interrupted auto trip of 0.6 km kept with summary " + TripStore.summaryOf(longAuto.dir()));
+                && Math.abs(s.minutes - 1.0) < 1e-9 && "AA:BB:CC:DD:EE:01".equals(s.bike), "interrupted auto trip of 0.6 km kept with summary " + TripStore.summaryOf(longAuto.dir()));
         ok(TripStore.metadata(longAuto.dir()).contains("\"reason\":\"interrupted\""), "still shown as interrupted");
         ok(!shortAuto.dir().exists(), "interrupted auto trip of 0.3 km deleted");
         ok(shortManual.dir().isDirectory() && TripStore.summaryOf(shortManual.dir()) == null && !TripStore.auto(shortManual.dir()),
@@ -461,7 +474,8 @@ public class StoreCheck {
         TripStore.recover(root);
         eq(TripStore.summaryOf(longAuto.dir()), before);
         TripStore.delete(longAuto.dir());
-        ok(!longAuto.dir().exists(), "delete removes summary and auto marker");
+        ok(!longAuto.dir().exists(), "delete removes summary, auto marker and bike key");
+        ok(TripStore.bikeOf(root) == null && TripStore.bikeOf(shortManual.dir()) == null, "no bike key means unknown");
         ok(TripStore.summaryOf(root) == null && !TripStore.auto(root), "no summary outside a trip");
     }
 }

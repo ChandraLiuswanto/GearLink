@@ -212,6 +212,8 @@ final class TripStats {
     static final class Summary {
         long startUtc;
         boolean auto;
+        /** Paired bike key (BLE address) the trip was recorded with; null means unknown (older trips). */
+        String bike;
         double km = Double.NaN, minutes = Double.NaN, kmL = Double.NaN, maxSpeed = Double.NaN, maxRpm = Double.NaN,
             best060 = Double.NaN, fuelL = Double.NaN, lPer100 = Double.NaN, idleShare = Double.NaN, co2Kg = Double.NaN,
             maxThrottle = Double.NaN, altMin = Double.NaN, altMax = Double.NaN, warmAfterS = Double.NaN,
@@ -262,6 +264,8 @@ final class TripStats {
             StringBuilder b = new StringBuilder();
             b.append("start=").append(startUtc).append('\n');
             b.append("auto=").append(auto).append('\n');
+            String k = bike == null ? "" : bike.replace('\n', ' ').replace('\r', ' ').trim();
+            if (!k.isEmpty()) b.append("bike=").append(k).append('\n');
             double[] v = values();
             for (int i = 0; i < KEYS.length; i++) b.append(KEYS[i]).append('=').append(num(v[i])).append('\n');
             b.append("crankDips=");
@@ -282,6 +286,8 @@ final class TripStats {
                     try { s.startUtc = Long.parseLong(v); started = true; } catch (NumberFormatException e) { return null; }
                 } else if (k.equals("auto")) {
                     s.auto = v.equals("true");
+                } else if (k.equals("bike")) {
+                    s.bike = v.isEmpty() ? null : v;
                 } else if (k.equals("crankDips")) {
                     List<Double> d = new ArrayList<>();
                     if (!v.isEmpty()) for (String p : v.split("\\|")) {

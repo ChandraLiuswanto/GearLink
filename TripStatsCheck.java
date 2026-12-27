@@ -260,6 +260,11 @@ public class TripStatsCheck {
         ok(p != null && p.save().equals(sm.save()), "round trip");
         ok(p.startUtc == sm.startUtc && p.auto && nan(p.best060) && p.crankDips.equals(sm.crankDips)
             && p.crankDips.size() == 2 && Double.doubleToLongBits(p.km) == Double.doubleToLongBits(sm.km), "parsed fields");
+        ok(p.bike == null && !sm.save().contains("bike="), "no bike means unknown");
+        sm.bike = "AA:BB:CC:DD:EE:FF";
+        TripStats.Summary pb = TripStats.Summary.parse(sm.save());
+        ok(sm.save().contains("bike=AA:BB:CC:DD:EE:FF\n") && pb != null && "AA:BB:CC:DD:EE:FF".equals(pb.bike)
+            && pb.save().equals(sm.save()), "bike round trip");
         TripStats.Summary es = new TripStats().summary(5L, false, 0);
         TripStats.Summary ep = TripStats.Summary.parse(es.save());
         ok(ep != null && !ep.auto && ep.startUtc == 5 && nan(ep.kmL) && nan(ep.restV) && nan(ep.coastShare)

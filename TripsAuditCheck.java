@@ -14,9 +14,18 @@ public class TripsAuditCheck {
         long start = System.nanoTime();
         assert new File("TripsTab.java").isFile() : "run from the source directory";
 
-        // 1. Notification-denied note uses the banner component.
-        assert read("TripsTab.java").replaceAll("\\s+", " ").contains("ui.banner(card, \"Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.\"")
-                : "notification banner";
+        String tab = read("TripsTab.java").replaceAll("\\s+", " ");
+        String review = read("TripScreen.java");
+        assert tab.contains("(busy || auto) && !host.notificationsAllowed()")
+                && tab.contains("ui.banner(page, \"Notifications are off") : "notification banner covers manual and auto trips";
+        n++;
+        assert tab.contains("TripText.week(summaries,") && tab.contains("TripText.records(summaries, bike)")
+                : "weekly distance uses all summaries; records use the current bike";
+        n++;
+        assert review.contains("setContentDescription(\"Chart reading\")") && review.contains("setContentDescription(\"Time cursor\")")
+                : "reading selector and cursor have accessible labels";
+        n++;
+        assert !review.contains("Palette.MINT") && !review.contains("not encrypted") : "lime palette and export warning only on export";
         n++;
 
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);

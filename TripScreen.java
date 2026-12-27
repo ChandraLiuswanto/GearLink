@@ -43,6 +43,13 @@ final class TripScreen {
     private Data data;
     private String error;
     private long cursor = -1;
+    private enum Reading {
+        SPEED("Speed", 1), RPM("RPM", 0), THROTTLE("Throttle", 2), BATTERY("Battery", 4);
+        final String label;
+        final int index;
+        Reading(String label, int index) { this.label = label; this.index = index; }
+    }
+    private Reading reading = Reading.SPEED;
     private boolean calibrated, showStartup, showLatest;
     private int eventPage, cursorGen, eventGen;
     private List<String[]> events;
@@ -83,12 +90,7 @@ final class TripScreen {
         cursorView = null;
         cursorTime = null;
         seek = null;
-        TextView back = ui.text(null, "‹ Trips", 16, Palette.MINT);
-        back.setGravity(Gravity.CENTER_VERTICAL);
-        back.setPadding(0, 0, ui.dp(16), 0);
-        ui.tap(back, "Back to trips", host::closeTrip);
-        page.addView(back, new LinearLayout.LayoutParams(-2, -2));
-        ui.heading(page, new SimpleDateFormat("d MMM yyyy HH:mm", Locale.getDefault()).format(new Date(startOf(dir))));
+        TripsTab.subhead(ui, page, "Trip review", host::closeTrip);
         String notice = host.notice();
         if (notice != null) ui.text(page, notice, 14, Palette.GOLD);
         if (data == null) {
@@ -98,37 +100,53 @@ final class TripScreen {
         }
         Data d = data;
 
+        TripStats.Summary s = d.summary;
+        LinearLayout headline = ui.card(page, true);
+        ui.caption(headline, TripText.title(d.startUtc, System.currentTimeMillis(), TimeZone.getDefault())).setTextColor(Palette.ACCENT);
         LinearLayout tiles = ui.row();
         tiles.setGravity(Gravity.TOP);
-        page.addView(tiles, new LinearLayout.LayoutParams(-1, -2));
-        tile(tiles, "Time", UiState.clock(d.duration), null, true);
-        tile(tiles, "ECU dist.", TripText.distance(d.distance), null, true);
-        tile(tiles, "Avg", TripText.average(d.average), "km/h incl. stops", false);
-        if (Double.isNaN(d.distance)) {
-            ui.text(page, "ECU distance unavailable: it needs two valid odometer readings that never decrease.", 13, Palette.MUTED);
-        }
-        if (d.dropout) ui.text(page, "The odometer reported zero at least once. Those readings were ignored.", 13, Palette.GOLD);
-        ui.number(page, String.format(Locale.US, "%,d ECU rows · %,d phone fixes · %s", d.rows, d.fixes, d.gps ? "Phone GPS on" : "Bike only"),
-                13, Palette.MUTED).setTypeface(android.graphics.Typeface.DEFAULT);
-        String state = TripText.state(false, d.complete, d.reason);
-        String stateLine = d.reason == null || d.reason.isEmpty() || d.reason.equalsIgnoreCase(state) ? state : state + " · " + d.reason;
-        ui.text(page, stateLine, 13, d.complete && !"Interrupted".equals(state) ? Palette.MUTED : Palette.GOLD);
+        tiles.setPadding(0, ui.dp(6), 0, 0);
+        headline.addView(tiles, new LinearLayout.LayoutParams(-1, -2));
+        tile(tiles, "Distance", TripText.distance(Double.isFinite(s.km) ? s.km : d.distance));
+        tile(tiles, "Duration", TripText.duration(d.duration));
+        tile(tiles, "Average", TripText.units(s.kmL, 1, " km/L"));
 
         LinearLayout graphs = ui.card(page, true);
-        ui.caption(graphs, "Cursor");
-        cursorTime = ui.number(graphs, UiState.clock(cursor), 28, Palette.TEXT);
-        chart(graphs, "RPM", "rpm", d.rpm, null, 0, Math.max(1000, max(d.rpm, null)));
-        chart(graphs, "Speed", "km/h", d.speed, d.gps ? d.gpsSpeed : null, 0, Math.max(10, max(d.speed, d.gps ? d.gpsSpeed : null)));
-        chart(graphs, calibrated ? "Throttle · Ultima estimate (experimental)" : "Throttle · original scale", "%",
-                calibrated ? d.calibrated : d.throttle, null, 0, 100);
-        double lo = min(d.battery), hi = max(d.battery, null);
-        if (Double.isNaN(lo)) { lo = 10; hi = 15; }
-        chart(graphs, "Battery", "V", d.battery, null, Math.floor(lo) - .5, Math.ceil(hi) + .5);
+        LinearLayout controls = ui.row();
+        graphs.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+        Button selector = ui.button(null, reading.label + "  ⌄", Components.Kind.NEUTRAL, () -> selectReading(controls.getChildAt(0)));
+        selector.setContentDescription("Chart reading");
+        selector.setStateDescription(reading.label);
+        controls.addView(selector, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout sample = ui.column();
+        sample.setGravity(Gravity.END);
+        sample.setPadding(ui.dp(8), 0, 0, 0);
+        controls.addView(sample, new LinearLayout.LayoutParams(0, -2, 1));
+        cursorView = ui.number(sample, "", 16, Palette.ACCENT);
+        cursorView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        cursorTime = ui.number(sample, TripText.duration(cursor), 13, Palette.MUTED);
+        switch (reading) {
+            case RPM:
+                chart(graphs, "RPM", "rpm", d.rpm, null, 0, Math.max(1000, max(d.rpm, null)));
+                break;
+            case THROTTLE:
+                chart(graphs, calibrated ? "Throttle · Ultima estimate (experimental)" : "Throttle · original scale", "%",
+                        calibrated ? d.calibrated : d.throttle, null, 0, 100);
+                break;
+            case BATTERY:
+                double lo = min(d.battery), hi = max(d.battery, null);
+                if (Double.isNaN(lo)) { lo = 10; hi = 15; }
+                chart(graphs, "Battery", "V", d.battery, null, Math.floor(lo) - .5, Math.ceil(hi) + .5);
+                break;
+            default:
+                Series gps = d.gps ? d.gpsSpeed : null;
+                chart(graphs, "Speed", "km/h", d.speed, gps, 0, Math.max(10, max(d.speed, gps)));
+        }
         seek = new SeekBar(ui.activity());
         seek.setMax(1000);
         seek.setContentDescription("Time cursor");
-        seek.setProgressTintList(ColorStateList.valueOf(Palette.MINT));
-        seek.setThumbTintList(ColorStateList.valueOf(Palette.MINT));
+        seek.setProgressTintList(ColorStateList.valueOf(Palette.ACCENT));
+        seek.setThumbTintList(ColorStateList.valueOf(Palette.ACCENT));
         seek.setProgressBackgroundTintList(ColorStateList.valueOf(Palette.LINE));
         seek.setProgress((int) (1000 * cursor / Math.max(1, d.duration)));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -137,20 +155,26 @@ final class TripScreen {
             public void onStopTrackingTouch(SeekBar s) { }
         });
         graphs.addView(seek, new LinearLayout.LayoutParams(-1, ui.dp(48)));
-        cursorView = ui.text(graphs, "", 14, Palette.TEXT);
-        cursorView.setFontFeatureSettings("tnum");
-        cursorView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         showCursor();
-        if (d.gps) ui.text(graphs, "ECU speed is the solid mint line and phone GPS speed the dashed gold line.", 13, Palette.MUTED);
-        ui.text(graphs, "Breaks in a line mark gaps of 2 s or more.", 13, Palette.MUTED);
-        LinearLayout segments = ui.row();
-        segments.setPadding(0, ui.dp(8), 0, 0);
-        graphs.addView(segments, new LinearLayout.LayoutParams(-1, -2));
-        segment(segments, "Original scale", !calibrated, false);
-        segment(segments, "Ultima estimate (experimental)", calibrated, true);
-        ui.text(graphs, "Estimate = 100 × raw byte ÷ 177, limited to 0–100 %. Raw 177 was seen at full grip; values in between are unverified. "
-                + "Exports keep the raw bytes and the original 125 × byte ÷ 256 scale.", 12, Palette.MUTED);
+        if (d.gps && reading == Reading.SPEED) ui.text(graphs, "ECU: solid lime. Phone GPS: dashed gold.", 13, Palette.MUTED);
+        if (reading == Reading.THROTTLE) {
+            LinearLayout segments = ui.row();
+            segments.setPadding(0, ui.dp(8), 0, 0);
+            graphs.addView(segments, new LinearLayout.LayoutParams(-1, -2));
+            segment(segments, "Original scale", !calibrated, false);
+            segment(segments, "Ultima estimate (experimental)", calibrated, true);
+            ui.text(graphs, "Estimate = 100 × raw byte ÷ 177, limited to 0–100 %. Raw 177 was seen at full grip; values in between are unverified. "
+                    + "Exports keep the raw bytes and the original 125 × byte ÷ 256 scale.", 12, Palette.MUTED);
+        }
 
+        summary(page, s);
+        if (d.replayed) ui.text(page, "Recalculated from the saved ECU readings using the original throttle scale.", 13, Palette.MUTED);
+        if (d.dropout) ui.text(page, "The odometer reported zero at least once. Those readings were ignored.", 13, Palette.GOLD);
+        ui.number(page, String.format(Locale.US, "%,d ECU rows · %,d phone fixes · %s", d.rows, d.fixes, d.gps ? "Phone GPS on" : "Bike only"),
+                13, Palette.MUTED).setTypeface(android.graphics.Typeface.DEFAULT);
+        String state = TripText.state(false, d.complete, d.reason);
+        String stateLine = d.reason == null || d.reason.isEmpty() || d.reason.equalsIgnoreCase(state) ? state : state + " · " + d.reason;
+        ui.text(page, stateLine, 13, d.complete ? Palette.MUTED : Palette.GOLD);
         section(page, "Events");
         ui.text(page, "Observed readings only. GearLink doesn’t diagnose stalls, stop/start or faults.", 13, Palette.MUTED);
         if (events == null) ui.text(page, "Loading…", 14, Palette.MUTED);
@@ -180,7 +204,6 @@ final class TripScreen {
         }
 
         section(page, "Bike Info");
-        ui.text(page, "May show the VIN and other identifiers.", 13, Palette.MUTED);
         LinearLayout startup = ui.collapsible(page, "Bike Info at start", showStartup, () -> { showStartup = !showStartup; host.rerender(); });
         if (startup != null) selectable(ui.card(startup, false), d.startup == null ? "No startup records were saved." : d.startup);
         LinearLayout latest = ui.collapsible(page, "Latest Bike Info and raw records", showLatest, () -> { showLatest = !showLatest; host.rerender(); });
@@ -192,7 +215,6 @@ final class TripScreen {
         }
 
         section(page, "Export");
-        ui.text(page, "CSV can contain the VIN. The ZIP is not encrypted and can also reveal your route.", 13, Palette.MUTED);
         LinearLayout actions = ui.row();
         page.addView(actions, new LinearLayout.LayoutParams(-1, -2));
         Button csv = ui.button(null, "ECU CSV", Components.Kind.NEUTRAL, () -> host.confirmTripExport(dir, false));
@@ -208,17 +230,68 @@ final class TripScreen {
         enable(delete, !exporting);
     }
 
-    private void tile(LinearLayout tiles, String label, String value, String unit, boolean gap) {
-        LinearLayout t = ui.card(null, false);
-        ui.caption(t, label);
-        TextView v = ui.number(t, value, 22, Palette.TEXT);
-        v.setMaxLines(1);
-        if (unit != null) ui.text(t, unit, 12, Palette.MUTED);
-        t.setContentDescription(label + " " + value + (unit == null ? "" : " " + unit));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-        if (gap) lp.rightMargin = ui.dp(Components.GAP_DP);
-        lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
-        tiles.addView(t, lp);
+    private void tile(LinearLayout tiles, String label, String value) {
+        LinearLayout t = ui.column();
+        t.setPadding(0, 0, ui.dp(4), 0);
+        ui.number(t, value, 18, Palette.TEXT).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ui.text(t, label, 13, Palette.MUTED).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        t.setContentDescription(label + ": " + value);
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        tiles.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void selectReading(View anchor) {
+        PopupMenu menu = new PopupMenu(ui.activity(), anchor);
+        for (Reading r : Reading.values()) {
+            menu.getMenu().add(0, r.ordinal(), r.ordinal(), r.label).setChecked(r == reading);
+        }
+        menu.getMenu().setGroupCheckable(0, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            reading = Reading.values()[item.getItemId()];
+            rerender();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void summary(LinearLayout page, TripStats.Summary s) {
+        LinearLayout list = ui.group(page, "Trip summary");
+        metric(list, "Fuel used", s.fuelL, 2, " L");
+        metric(list, "Average economy", s.kmL, 1, " km/L");
+        metric(list, "Consumption", s.lPer100, 2, " L/100 km");
+        metric(list, "Total CO₂", s.co2Kg, 2, " kg");
+        // Summary stores the observed idle share, not the raw idle interval count.
+        ui.groupRow(list, -1, "Idle time (est.)", Double.isFinite(s.idleShare) && Double.isFinite(s.minutes)
+                ? TripText.duration(Math.round(s.idleShare * s.minutes * 60_000)) : "—", null);
+        metric(list, "Max throttle", s.maxThrottle, 0, "%");
+        metric(list, "Best 0–60 km/h", s.best060, 1, " s");
+        ui.groupRow(list, -1, "Altitude range", Double.isFinite(s.altMin) && Double.isFinite(s.altMax)
+                ? TripText.units(s.altMin, 0, "") + "–" + TripText.units(s.altMax, 0, " m") : "—", null);
+        if (Double.isFinite(s.warmAfterS)) {
+            ui.groupRow(list, -1, "Time to warm", TripText.duration(Math.round(s.warmAfterS * 1000)), null);
+        } else ui.groupRow(list, -1, "Time to warm", "—", null);
+        metric(list, "Hard throttle", s.hardShare * 100, 0, "%");
+        metric(list, "Coasting", s.coastShare * 100, 0, "%");
+        metric(list, "Battery at rest", s.restV, 2, " V");
+        metric(list, "Lowest crank dip", s.minCrankV, 2, " V");
+        for (int i = 0; i < s.crankDips.size(); i++) {
+            double dip = s.crankDips.get(i);
+            ui.groupRow(list, -1, "Crank " + (i + 1) + (TripStats.weak(dip) ? " · Weak battery" : ""),
+                    TripText.units(dip, 2, " V"), null);
+        }
+        if (s.crankDips.isEmpty() && TripStats.weak(s.minCrankV)) ui.groupRow(list, -1, "Weak battery", null, null);
+        metric(list, "Charging voltage", s.chargingV, 2, " V");
+        metric(list, "Long trim (warm)", s.longTrimWarm, 1, "%");
+        metric(list, "Idle stability (RPM spread)", s.idleStdRpm, 0, " rpm");
+        metric(list, "Peak intake temperature", s.peakIntakeC, 1, " °C");
+        ui.groupRow(list, -1, "Time above 50 °C (intake)", Double.isFinite(s.peakIntakeC) && Double.isFinite(s.hotIntakeS)
+                ? TripText.duration(Math.round(s.hotIntakeS * 1000)) : "—", null);
+        metric(list, "Intake stopped (avg)", s.intakeStoppedC, 1, " °C");
+        metric(list, "Intake moving (avg)", s.intakeMovingC, 1, " °C");
+    }
+
+    private void metric(LinearLayout list, String label, double value, int decimals, String unit) {
+        ui.groupRow(list, -1, label, TripText.units(value, decimals, unit), null);
     }
 
     private void segment(LinearLayout row, String label, boolean selected, boolean estimate) {
@@ -249,7 +322,7 @@ final class TripScreen {
         LinearLayout r = ui.row();
         r.setMinimumHeight(ui.dp(Components.ROW_DP));
         r.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-        TextView t = ui.number(null, time, 15, Palette.MINT);
+        TextView t = ui.number(null, time, 15, Palette.ACCENT);
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
         tlp.rightMargin = ui.dp(14);
@@ -276,12 +349,13 @@ final class TripScreen {
     }
 
     private void chart(LinearLayout box, String title, String unit, Series main, Series extra, double lo, double hi) {
-        TextView label = ui.text(box, title + " · " + unit, 13, Palette.MUTED);
-        label.setPadding(0, ui.dp(8), 0, ui.dp(2));
         Chart chart = new Chart(main, extra, lo, hi);
-        chart.setContentDescription(String.format(Locale.US, "%s chart in %s. Lowest %s, highest %s. Use the time cursor for exact values.",
+        chart.setContentDescription(String.format(Locale.US, "%s chart in %s. Lowest %s, highest %s. Breaks mark gaps in readings. Use the time cursor for exact values.",
                 title, unit, value(min(main), 1), value(max(main, null), 1)));
-        box.addView(chart, new LinearLayout.LayoutParams(-1, ui.dp(64)));
+        chart.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, ui.dp(126));
+        lp.topMargin = ui.dp(8);
+        box.addView(chart, lp);
         charts.add(chart);
     }
 
@@ -321,16 +395,26 @@ final class TripScreen {
 
     private void showCursor() {
         if (cursorView == null || data == null) return;
-        set(cursorTime, UiState.clock(cursor));
-        StringBuilder text = new StringBuilder("Cursor ").append(UiState.clock(cursor));
-        if (exact == null) text.append("\nReading values…");
-        else {
-            for (int i = 0; i < exact.length; i++) {
-                if (i == 3 && !calibrated) continue;
-                text.append('\n').append(exact[i]);
-            }
+        String time = TripText.duration(cursor);
+        set(cursorTime, time);
+        seek.setStateDescription(time);
+        if (exact == null) {
+            set(cursorView, "…");
+            cursorView.setContentDescription("Reading values");
+        } else if (exact.length == 1) {
+            set(cursorView, exact[0]);
+            cursorView.setContentDescription(exact[0]);
+        } else {
+            String text = exact[reading == Reading.THROTTLE && calibrated ? 3 : reading.index];
+            String primary = text.substring(text.indexOf(": ") + 2);
+            int separator = primary.indexOf(" · ");
+            // Keep a live phone GPS speed visible alongside the ECU reading.
+            if (separator >= 0 && reading == Reading.SPEED && data.gps) {
+                primary = primary.substring(0, separator) + "\n" + primary.substring(separator + 3).replace("Phone GPS speed: ", "GPS: ");
+            } else if (separator >= 0) primary = primary.substring(0, separator);
+            set(cursorView, primary);
+            cursorView.setContentDescription(text);
         }
-        set(cursorView, text.toString());
     }
 
     private void loadEvents(int page) {
@@ -375,10 +459,11 @@ final class TripScreen {
     }
 
     static final class Data {
-        long duration, rows, fixes, events;
-        boolean gps, complete, dropout;
+        long startUtc, duration, rows, fixes, events;
+        boolean gps, complete, dropout, replayed;
         String reason, startup, latest;
         double distance, average;
+        TripStats.Summary summary;
         final Series rpm = new Series(), speed = new Series(), throttle = new Series(), calibrated = new Series(),
                 battery = new Series(), gpsSpeed = new Series();
         final ArrayDeque<String> recent = new ArrayDeque<>();
@@ -390,6 +475,7 @@ final class TripScreen {
 
     static Data load(File dir) throws IOException {
         Data d = new Data();
+        d.startUtc = startOf(dir);
         String meta = TripStore.metadata(dir);
         d.duration = Math.max(0, num(meta, "duration_ms"));
         d.rows = num(meta, "rows");
@@ -433,6 +519,13 @@ final class TripScreen {
         d.distance = analysis.distanceKm();
         d.average = analysis.averageKmh(d.duration);
         d.dropout = analysis.dropout();
+        d.summary = TripStats.Summary.parse(TripStore.summaryOf(dir));
+        if (d.summary == null) {
+            TripStats replay = TripStore.stats(dir); // load() runs on the files executor.
+            d.replayed = true;
+            d.summary = Double.isNaN(replay.maxSpeed()) ? new TripStats.Summary()
+                    : replay.summary(d.startUtc, TripStore.auto(dir), d.duration);
+        }
         String bike = TripStore.bike(dir);
         d.startup = string(bike, "startup");
         d.latest = string(bike, "latest");
@@ -623,8 +716,14 @@ final class TripScreen {
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
+            paint.setColor(Palette.LINE);
+            paint.setStrokeWidth(ui.dp(1));
+            for (int i = 1; i <= 3; i++) {
+                float y = getHeight() * i / 4f;
+                canvas.drawLine(0, y, getWidth(), y, paint);
+            }
             paint.setStrokeWidth(ui.dp(2));
-            draw(canvas, main, Palette.MINT);
+            draw(canvas, main, Palette.ACCENT);
             if (extra != null) dashed(canvas, extra, Palette.GOLD);
             if (data != null) {
                 float x = getWidth() * (float) cursor / Math.max(1, data.duration);

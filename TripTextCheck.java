@@ -1,6 +1,11 @@
 package local.gearlink;
 
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
 public class TripTextCheck {
     static int n;
@@ -8,6 +13,14 @@ public class TripTextCheck {
     static void eq(Object want, Object got) {
         n++;
         if (!want.equals(got)) throw new AssertionError("want " + want + " got " + got);
+    }
+
+    private static TripStats.Summary trip(long start, double km, String bike) {
+        TripStats.Summary s = new TripStats.Summary();
+        s.startUtc = start;
+        s.km = km;
+        s.bike = bike;
+        return s;
     }
 
     public static void main(String[] a) {
@@ -29,6 +42,38 @@ public class TripTextCheck {
         eq("0.0 km", TripText.distance(0));
         eq("—", TripText.average(Double.NaN));
         eq("20.5", TripText.average(20.46));
+
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        Calendar day = Calendar.getInstance(zone);
+        day.clear();
+        day.set(2026, Calendar.MARCH, 9); // First midnight after the DST transition.
+        long midnight = day.getTimeInMillis(), now = midnight + 3_600_000;
+        day.add(Calendar.DATE, -6);
+        long first = day.getTimeInMillis();
+        eq("[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]", Arrays.toString(TripText.week(Collections.emptyList(), now, zone)));
+        eq("0 km", TripText.weekDistance(0));
+        eq("60.5 km", TripText.weekDistance(60.54));
+        eq("[8.0, 0.0, 0.0, 0.0, 0.0, 17.0, 12.0]", Arrays.toString(TripText.week(Arrays.asList(
+                trip(first - 1, 100, "A"), trip(first, 8, "B"), trip(midnight - 1, 9, null),
+                trip(midnight - 2, 8, "A"), trip(midnight, 12, "A"), trip(now + 1, 100, "A"),
+                trip(now, Double.NaN, "A"), null), now, zone)));
+        eq("Today · 00:00", TripText.title(midnight, now, zone));
+        eq("Yesterday · 23:59", TripText.title(midnight - 1, now, zone));
+        eq("3 Mar 2026 · 00:00", TripText.title(first, now, zone));
+        eq("Unknown date", TripText.title(0, now, zone));
+        eq("00:33:30", TripText.duration(2_010_999));
+        eq("100:00:00", TripText.duration(360_000_000));
+        eq("37.8 km/L", TripText.units(37.8, 1, " km/L"));
+        eq("—", TripText.units(Double.NaN, 1, " km/L"));
+        TripStats.Summary aTrip = trip(11, 6, "A");
+        aTrip.kmL = 44; aTrip.maxSpeed = 70; aTrip.maxRpm = 7555; aTrip.best060 = 11.5;
+        List<TripStats.Summary> summaries = Arrays.asList(trip(22, 150, "B"), trip(33, 260, null), aTrip, null);
+        eq(0, TripText.records(summaries, null).size());
+        List<Records.Best> best = TripText.records(summaries, "A");
+        eq(5, best.size());
+        for (Records.Best b : best) eq(11L, b.tripUtc);
+        eq("7,555 rpm", TripText.recordValue(best.get(3)));
+        eq("11.5 s", TripText.recordValue(best.get(4)));
 
         // Expected strings copied from v0.4 TripScreen.eventText.
         eq("00:00 · Trip started", TripText.event(new String[] {"0", "start"}));

@@ -1,13 +1,18 @@
 package local.gearlink;
 
+import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
+import android.view.ViewParent;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
-/** Trips tab: start and stop a recording, then pick a saved trip to review. */
+/** Recording controls, recent trips and per-bike records. */
 final class TripsTab {
     interface Host {
         Components ui();
@@ -15,81 +20,82 @@ final class TripsTab {
         boolean gpsChoice();
         void gpsChoice(boolean on);
         boolean notificationsAllowed();
-        /** The bike is connected and subscribed. */
         boolean canStart();
         void startOrStop();
-        /** Null while loading. */
         List<TripScreen.Saved> trips();
         void openTrip(TripScreen.Saved trip);
         String notice();
         void rerender();
-        /** Persists to "auto-trips". */
         boolean autoTrips();
         void autoTrips(boolean on);
-        /** Null while loading; same order as trips(); an entry is null for old trips without a summary. */
+        /** Null while loading; same order as trips(), with null entries for old trips. */
         List<TripStats.Summary> summaries();
     }
 
+    private enum Screen { TRIPS, RECORDS, SETTINGS }
     private final Host host;
+    private Screen screen = Screen.TRIPS;
+    private ScrollView scroll;
     private TextView timer, rows, gpsState;
     private boolean renderedBusy, renderedArming, renderedReconnecting;
 
-    TripsTab(Host host) {
-        this.host = host;
-    }
+    TripsTab(Host host) { this.host = host; }
 
     void render(LinearLayout page) {
         Components ui = host.ui();
         Session session = host.session();
         timer = rows = gpsState = null;
-        ui.heading(page, "Trips");
-        if (session == null) return;
-        boolean busy = session.busy();
-        renderedBusy = busy;
+        ViewParent parent = page.getParent();
+        scroll = parent instanceof ScrollView ? (ScrollView) parent : null;
+        if (session == null) {
+            ui.header(page, "Trips", null);
+            return;
+        }
+        boolean busy = renderedBusy = session.busy();
         renderedArming = session.arming();
         renderedReconnecting = session.reconnecting();
-
-        LinearLayout card = ui.card(page, true);
-        if (!busy) {
-            ui.caption(card, "New trip");
-            timer = ui.number(card, "00:00", 52, Palette.MUTED);
-            boolean gps = host.gpsChoice();
-            ui.toggle(card, "Phone GPS", gps ? "Saves your route privately on this phone. Android will ask for location access."
-                    : "Bike only. Your GPS choice is remembered.", gps, true, on -> {
+        boolean auto = host.autoTrips();
+        List<TripScreen.Saved> trips = host.trips();
+        List<TripStats.Summary> summaries = host.summaries();
+        switch (screen) {
+            case RECORDS:
+                subhead(ui, page, "Ride records", this::back);
+                renderRecords(page, trips, summaries, session.preferred());
+                break;
+            case SETTINGS:
+                subhead(ui, page, "Trip settings", this::back);
+                break;
+            default:
+                ui.header(page, "Trips", ui.iconButton(null, Components.ICON_TUNE, "Trip settings", Components.Kind.NEUTRAL,
+                        () -> navigate(Screen.SETTINGS)));
+        }
+        if ((busy || auto) && !host.notificationsAllowed()) {
+            ui.banner(page, "Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.", null, null);
+        }
+        if (screen == Screen.RECORDS) return;
+        if (screen == Screen.SETTINGS) {
+            LinearLayout settings = ui.card(page, false);
+            ui.toggle(settings, "Auto trips", "Starts a trip when the bike connects and sends readings.", auto, true, host::autoTrips);
+            ui.toggle(settings, "Phone GPS", host.gpsChoice() ? "Records your route. Android may ask for location access."
+                    : "Bike only. Your choice is remembered.", host.gpsChoice(), true, on -> {
                         host.gpsChoice(on);
                         host.rerender();
                     });
-            boolean can = host.canStart();
-            Button start = ui.button(card, "Start trip", Components.Kind.PRIMARY, host::startOrStop);
-            enable(start, can);
-            if (!can) ui.text(card, "Connect to the bike first.", 14, Palette.GOLD);
-            ui.text(card, "Start while parked. Recording continues until you tap Stop or the bike disconnects.", 13, Palette.MUTED);
-        } else {
+            return;
+        }
+        if (busy) {
+            LinearLayout card = ui.card(page, true);
             LinearLayout head = ui.row();
             card.addView(head, new LinearLayout.LayoutParams(-1, -2));
-            if (session.arming()) ui.chip(head, "Preparing…", Palette.CORAL, false);
-            else ui.chip(head, "Recording", Palette.CORAL, true);
+            ui.chip(head, session.arming() ? "Preparing…" : "Recording", Palette.CORAL, !session.arming());
             View space = new View(ui.activity());
             head.addView(space, new LinearLayout.LayoutParams(0, 1, 1));
             gpsState = ui.text(null, session.gpsLabel(), 14, Palette.MUTED);
             head.addView(gpsState, new LinearLayout.LayoutParams(-2, -2));
-            timer = ui.number(card, UiState.clock(session.duration()), 52, Palette.TEXT);
+            timer = ui.number(card, UiState.clock(session.duration()), 38, Palette.TEXT);
             if (session.reconnecting()) ui.text(card, "Reconnecting…", 14, Palette.GOLD);
             rows = ui.number(card, rowsText(session.saved()), 15, Palette.MUTED);
-            LinearLayout lock = ui.row();
-            lock.setPadding(0, ui.dp(8), 0, ui.dp(4));
-            View icon = new View(ui.activity());
-            icon.setBackground(ui.icon(Components.ICON_LOCK, Palette.MUTED));
-            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20));
-            ilp.rightMargin = ui.dp(10);
-            lock.addView(icon, ilp);
-            TextView keep = ui.text(null, "Keeps recording with the screen locked or in other apps.", 14, Palette.MUTED);
-            lock.addView(keep, new LinearLayout.LayoutParams(0, -2, 1));
-            card.addView(lock, new LinearLayout.LayoutParams(-1, -2));
-            if (!host.notificationsAllowed()) {
-                ui.banner(card, "Notifications are off, so Android shows no Stop button. Open GearLink and tap Stop recording here to end the trip.", null, null);
-            }
+            ui.text(card, "Keeps recording with the screen locked or in other apps.", 13, Palette.MUTED);
             ui.button(card, "Stop recording", Components.Kind.RECORD, host::startOrStop);
         }
         String message = session.message();
@@ -97,32 +103,147 @@ final class TripsTab {
         String notice = host.notice();
         if (notice != null) ui.text(page, notice, 14, Palette.GOLD);
 
-        ui.caption(page, "Saved trips");
-        List<TripScreen.Saved> trips = host.trips();
-        if (trips == null) ui.text(page, "Loading…", 14, Palette.MUTED);
-        else if (trips.isEmpty()) ui.text(page, "No saved trips yet.", 14, Palette.MUTED);
+        long now = System.currentTimeMillis();
+        TimeZone zone = TimeZone.getDefault();
+        weekCard(page, summaries, now, zone);
+        ui.listRow(ui.group(page, null), Components.ICON_TRIPS, "Ride records", "Personal bests", true,
+                () -> navigate(Screen.RECORDS));
+        LinearLayout list = ui.group(page, "Recent trips");
+        if (trips == null) ui.groupRow(list, -1, "Loading…", null, null);
+        else if (trips.isEmpty()) ui.groupRow(list, -1, "No saved trips yet.", null, null);
         else {
-            LinearLayout list = ui.list(page);
             TripStore current = session.trip();
-            for (TripScreen.Saved trip : trips) {
-                boolean now = trip.active || current != null && current.dir().equals(trip.dir);
-                String detail = now ? "Recording now" : trip.detail();
-                LinearLayout row = ui.listRow(list, Components.ICON_TRIPS, trip.title(), detail, !now,
-                        now ? null : () -> host.openTrip(trip));
-                String state = now ? "Recording" : TripText.state(false, trip.complete, trip.reason);
-                int color = now ? Palette.CORAL : "Complete".equals(state) ? Palette.MUTED : Palette.GOLD;
-                colourSubtitle(row, color);
+            for (int i = 0; i < trips.size(); i++) {
+                TripScreen.Saved trip = trips.get(i);
+                TripStats.Summary s = summaries != null && i < summaries.size() ? summaries.get(i) : null;
+                boolean active = trip.active || current != null && current.dir().equals(trip.dir);
+                tripRow(list, trip, s, active, now, zone);
             }
         }
-        ui.text(page, "Trips stay private on this phone and are excluded from backup.", 13, Palette.MUTED);
     }
 
-    /** Closes the records screen; false when there is nothing to close (none yet in Task 1). */
+    private void weekCard(LinearLayout page, List<TripStats.Summary> summaries, long now, TimeZone zone) {
+        Components ui = host.ui();
+        LinearLayout card = ui.card(page, true);
+        ui.caption(card, "Past 7 days").setTextColor(Palette.ACCENT);
+        if (summaries == null) {
+            ui.text(card, "Loading…", 14, Palette.MUTED);
+            return;
+        }
+        double[] totals = TripText.week(summaries, now, zone);
+        double sum = 0, max = 0;
+        for (double km : totals) { sum += km; max = Math.max(max, km); }
+        ui.number(card, TripText.weekDistance(sum), 32, Palette.TEXT);
+        LinearLayout bars = ui.row();
+        bars.setGravity(Gravity.BOTTOM);
+        bars.setPadding(0, ui.dp(12), 0, 0);
+        card.addView(bars, new LinearLayout.LayoutParams(-1, -2));
+        Calendar day = Calendar.getInstance(zone);
+        day.setTimeInMillis(now);
+        day.add(Calendar.DATE, -6);
+        SimpleDateFormat shortDay = new SimpleDateFormat("EEE", Locale.getDefault());
+        SimpleDateFormat longDay = new SimpleDateFormat("EEEE d MMMM", Locale.getDefault());
+        shortDay.setTimeZone(zone);
+        longDay.setTimeZone(zone);
+        for (int i = 0; i < totals.length; i++, day.add(Calendar.DATE, 1)) {
+            LinearLayout col = ui.column();
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i < totals.length - 1) lp.rightMargin = ui.dp(8);
+            bars.addView(col, lp);
+            View bar = new View(ui.activity());
+            int height = max > 0 ? Math.max(4, (int) Math.round(72 * totals[i] / max)) : 4;
+            bar.setBackground(ui.shape(i == 6 ? Palette.ACCENT : Palette.MUTED, 6, 0));
+            if (i != 6) bar.setAlpha(.48f);
+            col.addView(bar, new LinearLayout.LayoutParams(-1, ui.dp(height)));
+            TextView label = ui.text(col, shortDay.format(day.getTime()).substring(0, 1), 12, Palette.MUTED);
+            label.setGravity(Gravity.CENTER);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            col.setContentDescription(longDay.format(day.getTime()) + ", " + TripText.weekDistance(totals[i]));
+            col.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        }
+    }
+
+    private void tripRow(LinearLayout list, TripScreen.Saved trip, TripStats.Summary s, boolean active, long now, TimeZone zone) {
+        Components ui = host.ui();
+        String title = TripText.title(TripScreen.startOf(trip.dir), now, zone);
+        String detail = active ? "Recording now" : TripText.duration(trip.duration) + " · "
+                + TripText.units(s == null ? Double.NaN : s.kmL, 1, " km/L");
+        if (!active && !trip.complete) detail += " · " + TripText.state(false, false, trip.reason);
+        String distance = TripText.distance(s == null ? Double.NaN : s.km);
+        boolean auto = s != null && s.auto;
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(14), ui.dp(10), ui.dp(10), ui.dp(10));
+        row.setMinimumHeight(ui.dp(Components.ROW_DP));
+        LinearLayout labels = ui.column();
+        ui.text(labels, title, 16, Palette.TEXT);
+        ui.text(labels, detail, 13, active ? Palette.CORAL : Palette.MUTED);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!active) {
+            LinearLayout stats = ui.column();
+            stats.setGravity(Gravity.END);
+            ui.number(stats, distance, 16, Palette.TEXT);
+            if (auto) ui.chip(stats, "Auto", Palette.ACCENT, false);
+            row.addView(stats, new LinearLayout.LayoutParams(-2, -2));
+            View chevron = new View(ui.activity());
+            chevron.setBackground(ui.icon(Components.ICON_CHEVRON, Palette.MUTED));
+            chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams arrow = new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18));
+            arrow.leftMargin = ui.dp(6);
+            row.addView(chevron, arrow);
+            ui.tap(row, title + ", " + detail + ", Distance " + distance + (auto ? ", Auto" : ""), () -> host.openTrip(trip));
+            labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            stats.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        list.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void renderRecords(LinearLayout page, List<TripScreen.Saved> trips, List<TripStats.Summary> summaries, String bike) {
+        Components ui = host.ui();
+        LinearLayout list = ui.group(page, null);
+        if (trips == null || summaries == null) {
+            ui.groupRow(list, -1, "Loading…", null, null);
+            return;
+        }
+        List<Records.Best> best = TripText.records(summaries, bike);
+        if (best.isEmpty()) ui.groupRow(list, -1, bike == null ? "Choose a paired bike to see its records." : "No records for this bike yet.", null, null);
+        for (Records.Best b : best) {
+            for (int i = 0; i < trips.size() && i < summaries.size(); i++) {
+                TripStats.Summary s = summaries.get(i);
+                TripScreen.Saved trip = trips.get(i);
+                if (s == null || s.startUtc != b.tripUtc || !bike.equals(s.bike) || trip.active) continue;
+                String label = "Best km/L".equals(b.label) ? "Best economy"
+                        : "Best 0–60".equals(b.label) ? "Best 0–60 km/h" : b.label;
+                ui.groupRow(list, -1, label, TripText.recordValue(b), () -> host.openTrip(trip));
+                break;
+            }
+        }
+    }
+
+    static void subhead(Components ui, LinearLayout page, String title, Runnable back) {
+        LinearLayout row = ui.row();
+        ui.iconButton(row, Components.ICON_BACK, "Back to Trips", Components.Kind.NEUTRAL, back);
+        TextView heading = ui.text(null, title, 28, Palette.TEXT);
+        heading.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.leftMargin = ui.dp(12);
+        row.addView(heading, lp);
+        LinearLayout.LayoutParams header = new LinearLayout.LayoutParams(-1, -2);
+        header.bottomMargin = ui.dp(Components.GAP_DP);
+        page.addView(row, header);
+    }
+
+    private void navigate(Screen next) {
+        screen = next;
+        if (scroll != null) scroll.scrollTo(0, 0);
+        host.rerender();
+    }
+
     boolean back() {
-        return false;
+        if (screen == Screen.TRIPS) return false;
+        navigate(Screen.TRIPS);
+        return true;
     }
 
-    /** Timer, rows saved and GPS state; rebuilds the page when recording starts or stops. */
     void refresh() {
         Session session = host.session();
         if (session == null) return;
@@ -130,37 +251,16 @@ final class TripsTab {
             host.rerender();
             return;
         }
-        boolean busy = session.busy();
-        set(timer, UiState.clock(busy ? session.duration() : 0));
-        if (busy) {
+        if (session.busy()) {
+            set(timer, UiState.clock(session.duration()));
             set(rows, rowsText(session.saved()));
             set(gpsState, session.gpsLabel());
         }
     }
 
-    private static String rowsText(long saved) {
-        return String.format(Locale.US, "%,d rows saved", saved);
-    }
+    private static String rowsText(long saved) { return String.format(Locale.US, "%,d rows saved", saved); }
 
     private static void set(TextView view, String text) {
         if (view != null && !text.contentEquals(view.getText())) view.setText(text);
-    }
-
-    private static void enable(Button b, boolean on) {
-        b.setEnabled(on); // Components greys disabled buttons
-    }
-
-    /** The subtitle already carries the state word; the colour only repeats it. */
-    private static void colourSubtitle(LinearLayout row, int color) {
-        for (int i = 0; i < row.getChildCount(); i++) {
-            View child = row.getChildAt(i);
-            if (child instanceof LinearLayout) {
-                LinearLayout texts = (LinearLayout) child;
-                if (texts.getChildCount() > 1 && texts.getChildAt(1) instanceof TextView) {
-                    ((TextView) texts.getChildAt(1)).setTextColor(color);
-                }
-                return;
-            }
-        }
     }
 }

@@ -13,10 +13,10 @@ Test while parked. RPM was observed on one bike; other readings are experimental
 The bottom bar has three tabs.
 
 - Ride shows the speed and RPM dial, pinned readings with sparklines and the offline next step. Values older than two seconds, missing values or a disconnected bike show `—`; a fresh zero shows 0.
-- Trips starts and stops a recording, holds the Phone GPS choice and lists saved trips for review.
-- Bike holds connection (Connect, Disconnect, Forget), login, Bike Info, Received records, the live readings and CSV export.
+- Trips shows the past 7 days, Ride records and saved trips for review; Trip settings holds Auto trips and the Phone GPS choice.
+- Bike holds connection (Connect, Disconnect, Forget), login, Battery and Engine health, Throttle calibration, Bike Info, Received records, the live readings and CSV export.
 
-Tap Edit dashboard on Ride to change the pinned readings and the redline (default 6000 rpm, 3000–8000 in steps of 250). Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records.
+Tap Edit dashboard on Ride (the Edit link above the live readings, or the Dashboard row when no bike is connected) to change the pinned readings and the redline (default 6000 rpm, 3000–8000 in steps of 250). Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records.
 
 ## Connection
 
@@ -26,19 +26,29 @@ Without a recording trip, leaving GearLink disconnects and stops reconnecting, a
 
 ## Recording a trip
 
-Open Trips while parked, choose whether to save phone GPS, then tap Start trip. Start trip is available whenever a remembered bike is paired, even when it is not connected; GearLink connects first. GearLink remembers the GPS choice on this phone and shows it before every start. GPS is off until you turn it on.
+With Auto trips on (the default), a trip starts by itself when GearLink connects to the bike. Otherwise, while parked and connected, choose Phone GPS on or off in the bar at the bottom of Ride and tap Start trip. The bar appears while the bike is connected, reconnecting or recording, so connect first from Ride or Bike. GearLink remembers the GPS choice on this phone; it is fixed while a trip records and applies to the next trip. GPS is off until you turn it on.
 
-A recording service owns the Bluetooth connection. If the bike is already connected, the trip attaches to that connection and saves the current Bike Info snapshot with its original receipt times; earlier rows are not added to the trip. Otherwise GearLink prepares storage first, then connects and subscribes. Every valid ECU record is saved, including unknown IDs, with no 10,000-row limit. Recording continues with the screen locked, while you use other apps and when RPM is zero.
+A recording service owns the Bluetooth connection. The trip attaches to the current connection and saves the current Bike Info snapshot with its original receipt times; earlier rows are not added to the trip. Every valid ECU record is saved, including unknown IDs, with no 10,000-row limit. Recording continues with the screen locked, while you use other apps and when RPM is zero.
 
 Android shows a notification with Stop while a trip records. It contains no identifiers or coordinates. If notifications are denied, open GearLink and tap Stop recording in Trips.
 
 If the bike connection drops or Bluetooth turns off during a trip, the trip keeps recording GPS (when on) while GearLink reconnects, and the notification says “Reconnecting to the bike…”. The trip records a `bt_lost` event when the link drops and a `bt_restored` event when it returns, and continues with the same bike. If the bike is not back within 5 minutes, the trip ends with a disconnect reason.
 
-A trip ends when you tap Stop, when the bike stays disconnected for 5 minutes, when Nearby devices permission is lost or the bike is unpaired, or when storage fails or is full. GearLink then finalizes the trip once and shows the reason. It never restarts a trip by itself, switches bikes mid-trip or merges separate trips. If the app is killed, the saved rows are kept and the trip appears as Interrupted the next time GearLink starts.
+A trip ends when you tap Stop or Disconnect, when the bike stays disconnected for 5 minutes, when Nearby devices permission is lost or the bike is unpaired, or when storage fails or is full. GearLink then finalizes the trip once and shows the reason. Apart from Auto trips starting one on the next connection, it never restarts a trip by itself, switches bikes mid-trip or merges separate trips. If the app is killed, the saved rows are kept and the trip appears as Interrupted the next time GearLink starts.
 
 Rows are written off the main thread and committed to disk at least once per second. If the writer falls behind or a write fails, recording stops and the trip is marked incomplete rather than silently dropping rows.
 
 The live buffer from v0.3 still works without a trip: open Bike → Live data to view readings and Bike Info, or stop and export the latest 10,000 rows.
+
+## What's new in v0.7
+
+- Night shift layout: three tabs, Ride, Trips and Bike. Ride leads with speed inside a segmented RPM dial, four pinned readings with 60-second sparklines, alert banners for regulator voltage and FI codes, and one clear next step when no bike is connected.
+- Auto trips, on by default (Trips → Trip settings): one trip is one connection. Connecting to the bike starts a trip. If the link drops, the trip continues when the bike is back within 5 minutes; after 5 minutes, or when you tap Disconnect, it ends. Auto trips that moved less than 0.5 km are discarded when they end, so turning the key on to check something leaves no trip; manual trips are always kept. Stop trip ends an auto trip early, and the next one starts on the next connection, not while still connected. With Auto trips off, trips are manual only.
+- Throttle calibration (Bike → Throttle calibration): a three-step wizard records closed throttle with the engine off, full throttle with the engine off, and closed throttle with the engine running (Skip uses the first value). Each step saves only after you tap Ready · Hold steady and TPS stays within ±0.03 V for 2 seconds. Cancel, Back or a disconnect keeps the previous calibration. Only the Throttle reading changes; raw TPS volts and exports stay unchanged. Reset returns to the standard formula.
+- Health history: Bike → Battery shows live volts, resting voltage, cranking dip and charging; Bike → Engine shows fuel trim health and idle stability. Both keep a per-trip history of the last 50 trips on this phone.
+- Ride records (Trips): top speed, longest trip, best km/L (trips of 5 km or more), highest RPM and best 0–60 km/h for the current bike. Each opens its trip, and deleting a trip updates them.
+- Redline: a visual caution only, not a Yamaha figure. Dial segments from the redline up are coral; default 6,000 rpm, adjustable in Edit dashboard from 3,000 to 8,000 rpm in 250 rpm steps.
+- Derived readings such as Economy, Consumption, Trip economy, Fuel used, CO₂ and Altitude change rest on assumptions and are labelled est.
 
 ## Permissions
 
@@ -118,6 +128,6 @@ Protocol reference: [OpenYConnect v0.11](https://github.com/maxcodl/OpenYConnect
 ## v0.7 device checks (not yet performed)
 
 - Throttle calibration on the bike: calibrate closed and open throttle; Throttle text changes, raw TPS volts stay unchanged.
-- Auto trip ride: with auto trips on, riding starts a trip and stopping ends it.
+- Auto trip ride: with Auto trips on, connecting starts a trip; Disconnect ends it at once, and a drop of more than 5 minutes ends it. A reconnect within 5 minutes continues the same trip. An auto trip under 0.5 km is discarded; after a manual Stop trip, no new trip starts until the next connection.
 - Regulator and FI banners appear on Ride when the bike reports a fault and clear when it recovers.
 - Redline: set it in Edit dashboard and confirm the dial marks it.

@@ -38,6 +38,15 @@ public class RideAuditCheck {
         assert !ride.contains("Customize") && !ride.contains("DashConfig.Style") : "Ride keeps v0.6 customize styles";
         n++;
 
+        // 4b. Edit dashboard stays reachable offline, so tiles and the redline can change with no bike.
+        int off = ride.indexOf("private void offline(");
+        int offEnd = ride.indexOf("// ---- bottom bar", off);
+        assert off > 0 && offEnd > off : "offline card";
+        String card = ride.substring(off, offEnd);
+        assert card.contains("\"Edit dashboard\"") && card.contains("editing(true)") && card.contains("ui.groupRow(")
+                : "offline Ride lacks an Edit dashboard row";
+        n++;
+
         // 5. The sparkline is decorative; the dial announces speed and RPM; no animators in the gauges.
         String gauge = read("Gauge.java");
         int spark = gauge.indexOf("class Spark");

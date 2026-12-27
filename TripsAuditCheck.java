@@ -25,6 +25,9 @@ public class TripsAuditCheck {
         assert review.contains("setContentDescription(\"Chart reading\")") && review.contains("setContentDescription(\"Time cursor\")")
                 : "reading selector and cursor have accessible labels";
         n++;
+        assert tab.contains("ui.toggle(settings, \"Phone GPS\"") && tab.contains("host.gpsChoice(), !busy,")
+                && tab.contains("Fixed while recording") : "Trip settings Phone GPS is fixed while recording, as on Ride";
+        n++;
         assert !review.contains("Palette.MINT") && !review.contains("not encrypted") : "lime palette and export warning only on export";
         n++;
 

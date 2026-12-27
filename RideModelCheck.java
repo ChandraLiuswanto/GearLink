@@ -105,8 +105,14 @@ public class RideModelCheck {
         eq("Throttle, 27 %", RideModel.tileDescription("Throttle", "27", "%"));
         eq("Fuel status, Closed loop", RideModel.tileDescription("Fuel status", "Closed loop", ""));
         eq("Battery, no data", RideModel.tileDescription("Battery", "—", "V"));
+        eq("Warm-up, Warm, from Temp channel", RideModel.tileDescription("Warm-up", "Warm-up", "Warm", ""));
+        eq("Warm-up, no data, from Temp channel", RideModel.tileDescription("Warm-up", "Warm-up", "—", ""));
+        eq("Economy · est., 40.0 km/L", RideModel.tileDescription("Economy", DashConfig.tile("Economy").label, "40.0", "km/L"));
         eq("6,000 rpm", RideModel.redlineText(6000));
         eq("7,250 rpm", RideModel.redlineText(7250));
+        eq("8 readings · 6,000 rpm", RideModel.dashSummary(8, 6000));
+        eq("1 reading · 7,250 rpm", RideModel.dashSummary(1, 7250));
+        eq("No readings · 6,000 rpm", RideModel.dashSummary(0, 6000));
     }
 
     static void derived() {
@@ -136,7 +142,9 @@ public class RideModelCheck {
         w.feed(0, 30, 10, true);
         w.feed(1000, 40, 10, true);
         eq("10.0 km/h/s", RideModel.derived("Acceleration", r, w, null));
-        eq("100/100", RideModel.derived("Smoothness", r, w, null));
+        eq("100 /100", RideModel.derived("Smoothness", r, w, null));
+        eq("100", RideModel.value(RideModel.derived("Smoothness", r, w, null), "/100"));
+        eq("Smoothness, 100 /100", RideModel.tileDescription("Smoothness", "Smoothness", "100", "/100"));
         TripStats t = new TripStats();
         for (long ms = 0; ms <= 3_600_000; ms += 1000) t.sample(ms, 0, 0.5, 1500, 0, 14, 70, 30, 100, 0, 2, 0.5, 2);
         eq("100 %", RideModel.derived("Idle time", r, w, t));

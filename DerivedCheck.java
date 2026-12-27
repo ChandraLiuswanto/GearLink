@@ -79,7 +79,7 @@ public class DerivedCheck {
             || Derived.format("Acceleration", -3.25).equals("Acceleration: -3.2 km/h/s"), "accel neg");
         ok(Derived.format("Altitude change", 100.4).equals("Altitude change: +100 m"), "altitude +");
         ok(Derived.format("Altitude change", -12.0).equals("Altitude change: -12 m"), "altitude -");
-        ok(Derived.format("Smoothness", 87.4).equals("Smoothness: 87/100"), "smoothness");
+        ok(Derived.format("Smoothness", 87.4).equals("Smoothness: 87 /100"), "smoothness");
         ok(Derived.format("Idle time", 12.6).equals("Idle time: 13 %"), "idle");
         ok(Derived.format("Trip economy", 37.84).equals("Trip economy: 37.8 km/L"), "trip economy");
         ok(Derived.format("Economy", Double.POSITIVE_INFINITY).equals("Economy: —"), "infinity dash");

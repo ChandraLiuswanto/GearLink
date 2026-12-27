@@ -93,6 +93,12 @@ final class RideModel {
 
     static String redlineText(int rpm) { return String.format(Locale.US, "%,d rpm", rpm); }
 
+    /** The offline Edit dashboard row's value: "8 readings · 6,000 rpm". */
+    static String dashSummary(int tiles, int redline) {
+        String n = tiles == 0 ? "No readings" : tiles == 1 ? "1 reading" : tiles + " readings";
+        return n + " · " + redlineText(redline);
+    }
+
     // ---- offline card ----
 
     static String offlineTitle(Dashboard.Access a, boolean saved, String state) {
@@ -136,6 +142,12 @@ final class RideModel {
     static String tileDescription(String label, String value, String unit) {
         if (missing(value)) return label + ", no data";
         return unit == null || unit.isEmpty() ? label + ", " + value : label + ", " + value + " " + unit;
+    }
+
+    /** As above, naming the source channel where the tile rests on one (Warm-up reads the Temp channel). */
+    static String tileDescription(String key, String label, String value, String unit) {
+        String d = tileDescription(label, value, unit);
+        return "Warm-up".equals(key) ? d + ", from Temp channel" : d;
     }
 
     /**

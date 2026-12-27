@@ -65,7 +65,7 @@ final class Derived {
             case "Idle time": num = f(0, v); unit = " %"; break;
             case "Acceleration": num = f(1, v); unit = " km/h/s"; break;
             case "Altitude change": num = String.format(Locale.US, "%+.0f", v); unit = " m"; break;
-            case "Smoothness": num = f(0, v); unit = "/100"; break;
+            case "Smoothness": num = f(0, v); unit = " /100"; break;
             case "Breathing": num = f(1, v); unit = " %"; break;
             default: num = f(1, v); unit = ""; break;
         }

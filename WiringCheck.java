@@ -58,6 +58,14 @@ public class WiringCheck {
         for (String t : new String[]{"Bike login", "Scan QR code", "stored only on this phone", "once a second", "Camera"})
             check(readme.contains(t), "README contains " + t);
         check(!readme.contains("only Bluetooth write enables notifications"), "README old write claim gone");
+        // v0.7 README: a feature section and device checks that match auto-trip behaviour.
+        for (String t : new String[]{"## What's new in v0.7", "Auto trips", "on by default", "0.5 km", "5 minutes", "Stop trip",
+                "Throttle calibration", "Ready · Hold steady", "Ride records", "redline", "est.",
+                "connecting starts a trip", "Disconnect ends it"})
+            check(readme.contains(t), "README contains " + t);
+        check(!readme.contains("riding starts a trip and stopping ends it"), "README old auto-trip check gone");
+        check(!readme.contains("even when it is not connected; GearLink connects first")
+                && !readme.contains("prepares storage first, then connects"), "README old Start-while-disconnected text gone");
 
         // 11. v0.7: private settings files, loaded at service start and on bike change; Forget removes them.
         for (String t : new String[]{"\"throttle-cal\"", "\"auto-trips\"", "HealthLog.fileName(", "ThrottleCal.parseAll(", "ThrottleCal.saveAll(",

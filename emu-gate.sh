@@ -9,7 +9,6 @@ orca emulator attach "$AVD" $W --json >/dev/null || { echo "FAIL attach $AVD"; e
 orca emulator install GearLink.apk --reinstall $W --json >/dev/null || { echo "FAIL install"; exit 1; }
 for p in BLUETOOTH_CONNECT POST_NOTIFICATIONS ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do $ADB shell pm grant local.gearlink android.permission.$p >/dev/null 2>&1; done
 fail=0; pass=0
-skip(){ echo "skip $1 (needs a connected bike)"; }
 ok(){ if [ "$1" = 0 ]; then pass=$((pass+1)); echo "ok   $2"; else fail=$((fail+1)); echo "FAIL $2"; fi; }
 ax(){ orca emulator ax $W --json | jq '.result' > $O/$1.json; }
 # flat list: clickable nodes with size and label
@@ -69,17 +68,24 @@ for sc in "Connection settings:Connection" "Throttle calibration:Calibration" "B
   a=$(audit bike-$f); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "$n: every clickable >= 48 dp and labelled"
   $ADB shell input keyevent KEYCODE_BACK; sleep 1.5
 done
-# Edit dashboard
-ax cur; tap cur Ride; ax cur
-if has cur 'Edit dashboard'; then
+# Edit dashboard (reachable offline from the Dashboard row under the offline card)
 ax cur; tap cur Ride; ax cur; tap cur 'Edit dashboard'; r=$?; ax custom; $ADB exec-out screencap -p > $O/edit.png
-ok $r "open Edit dashboard"; has custom 'Done'; ok $? "edit screen has Done"; has custom 'Reset to default'; ok $? "edit screen has Reset"
-a=$(audit custom); echo "$a" | sed 's/^/  /'
+ok $r "open Edit dashboard (offline)"; has custom 'Done'; ok $? "edit screen has Done"; has custom 'Caution from'; ok $? "edit screen has the redline stepper"
+has custom 'Economy · est.'; ok $? "derived tiles labelled est."
+a=$(audit custom); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "Edit dashboard: every clickable >= 48 dp and labelled (top)"
+for _ in 1 2 3; do $ADB shell input swipe 540 1800 540 400 300; sleep 0.8; done; sleep 1; ax custom-end; has custom-end 'Reset to default'; ok $? "edit screen has Reset (scrolled)"
+a=$(audit custom-end); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "Edit dashboard: every clickable >= 48 dp and labelled (scrolled)"
 # recreation while editing, then Back exits
 $ADB shell cmd uimode night yes; sleep 2; $ADB shell cmd uimode night no; sleep 2
-alive; ok $? "survives recreation"; ax rec; has rec 'Edit dashboard'; ok $? "edit mode restored after recreation"
-$ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax back; ! has back '"text": "Done"'; ok $? "Back exits Edit dashboard"; alive; ok $? "still running after Back"
-else skip "Edit dashboard, recreation and Back (offline Ride has no Edit link)"; fi
+alive; ok $? "survives recreation in Edit dashboard"; ax rec; has rec 'Reset to default\|Caution from'; ok $? "edit mode restored after recreation"
+$ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax back; ! has back 'Reset to default\|Caution from'; ok $? "Back exits Edit dashboard"
+has back 'Edit dashboard'; ok $? "Back returns to Ride"; alive; ok $? "still running after Back"
+# recreation on a Bike sub-screen, then Back
+tobike; ax cur; tap cur Battery; r=$?; ax bat; has bat 'Cranking dip'; ok $? "Bike > Battery opens for recreation"
+$ADB shell cmd uimode night yes; sleep 2; $ADB shell cmd uimode night no; sleep 2
+alive; ok $? "survives recreation on Battery"; ax bat-rec; has bat-rec 'Cranking dip'; ok $? "Battery screen restored after recreation"
+$ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax bat-back; ! has bat-back 'Cranking dip'; ok $? "Back leaves Battery"
+has bat-back 'Throttle calibration'; ok $? "Back returns to Bike"; alive; ok $? "still running after Back"
 # animations off
 $ADB shell settings put global animator_duration_scale 0; ax cur; tap cur Trips; tap cur Ride; alive; ok $? "runs with animations off"; $ADB shell settings put global animator_duration_scale 1
 # Bike login sheet and scanner (seeded synthetic remembered bike; google_apis image allows adb root)

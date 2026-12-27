@@ -20,6 +20,8 @@ final class DashConfig {
 
     private static Reading g(String k, String l, String u, double mn, double mx, int d) { return new Reading(k, l, u, mn, mx, d); }
     private static Reading t(String k, String u) { return new Reading(k, k, u, 0, 0, 0); }
+    /** A derived reading resting on an assumption (fuel model or GPS-free altitude): labelled an estimate. */
+    private static Reading e(String k, String u) { return new Reading(k, k + " · est.", u, 0, 0, 0); }
 
     static final List<Reading> GAUGES = Collections.unmodifiableList(Arrays.asList(
         g("RPM", "Engine RPM", "", 0, 8000, 0), g("Speed", "Speed", "km/h", 0, 120, 0),
@@ -32,9 +34,9 @@ final class DashConfig {
         t("Injection", "ms"), t("Ignition", "°"), t("TPS", "V"), t("Intake pressure", "kPa"), t("Ambient pressure", "kPa"),
         t("O₂", "V"), t("Idle control", ""), t("O₂ correction", "%"), t("Short trim", "%"), t("Long trim", "%"),
         t("Fuel status", ""), t("Mode", ""), t("FI count", ""), t("FI code", ""), t("Odometer", "km"),
-        t("Battery", "V"), t("Economy", "km/L"), t("Consumption", "L/100 km"),
-        t("Trip economy", "km/L"), t("Fuel used", "L"), t("CO₂", "g/km"), t("Ratio", "km/h per 1,000 rpm"),
-        t("Charging", ""), t("Idle time", "%"), t("Acceleration", "km/h/s"), t("Altitude change", "m"),
+        t("Battery", "V"), e("Economy", "km/L"), e("Consumption", "L/100 km"),
+        e("Trip economy", "km/L"), e("Fuel used", "L"), e("CO₂", "g/km"), t("Ratio", "km/h per 1,000 rpm"),
+        t("Charging", ""), t("Idle time", "%"), t("Acceleration", "km/h/s"), e("Altitude change", "m"),
         t("Warm-up", ""), t("Smoothness", "/100"), t("Breathing", "%")));
     static final int PINNED = 4, MAX_TILES = 16, REDLINE_DEFAULT = 6000, REDLINE_MIN = 3000, REDLINE_MAX = 8000, REDLINE_STEP = 250;
 

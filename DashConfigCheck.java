@@ -52,6 +52,9 @@ public class DashConfigCheck {
         List<String> tileKeys = new ArrayList<>();
         for (DashConfig.Reading r : DashConfig.TILES) tileKeys.add(r.key);
         ok(new HashSet<>(tileKeys).size() == tileKeys.size(), "unique tile keys");
+        Set<String> est = new HashSet<>(L("Economy", "Consumption", "Trip economy", "Fuel used", "CO₂", "Altitude change"));
+        for (DashConfig.Reading r : DashConfig.TILES)
+            ok(r.label.equals(est.contains(r.key) ? r.key + " · est." : r.key), "est. label " + r.key + " = " + r.label);
         int legacyTileCount = 21;
         ok(tileKeys.subList(legacyTileCount, tileKeys.size()).equals(newKeys), "exact v0.7 tile keys");
         ok(d.replace(0, "Load") == d, "replace dup elsewhere");

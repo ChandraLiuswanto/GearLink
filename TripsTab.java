@@ -76,8 +76,10 @@ final class TripsTab {
         if (screen == Screen.SETTINGS) {
             LinearLayout settings = ui.card(page, false);
             ui.toggle(settings, "Auto trips", "Starts a trip when the bike connects and sends readings.", auto, true, host::autoTrips);
-            ui.toggle(settings, "Phone GPS", host.gpsChoice() ? "Records your route. Android may ask for location access."
-                    : "Bike only. Your choice is remembered.", host.gpsChoice(), true, on -> {
+            String gpsNote = busy ? "Fixed while recording. Applies to your next trip."
+                    : host.gpsChoice() ? "Records your route. Android may ask for location access."
+                    : "Bike only. Your choice is remembered.";
+            ui.toggle(settings, "Phone GPS", gpsNote, host.gpsChoice(), !busy, on -> {
                         host.gpsChoice(on);
                         host.rerender();
                     });

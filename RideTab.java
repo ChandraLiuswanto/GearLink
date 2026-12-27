@@ -410,7 +410,7 @@ final class RideTab {
         updaters.add(() -> {
             String value = RideModel.value(tileReading(key), unit);
             if (RideModel.changed(n.getText(), value)) n.setText(value);
-            card.setContentDescription(RideModel.tileDescription(label, value, unit));
+            card.setContentDescription(RideModel.tileDescription(key, label, value, unit));
             spark.invalidate();
         });
         return card;
@@ -435,7 +435,7 @@ final class RideTab {
             String value = RideModel.value(tileReading(key), unit);
             String shown = Derived.MISSING.equals(value) || unit.isEmpty() ? value : value + " " + unit;
             if (RideModel.changed(v.getText(), shown)) v.setText(shown);
-            row.setContentDescription(RideModel.tileDescription(label, value, unit));
+            row.setContentDescription(RideModel.tileDescription(key, label, value, unit));
         });
         group.addView(row, full());
     }
@@ -470,6 +470,11 @@ final class RideTab {
             ui.tap(manage, "Manage bike", () -> host.open(UiState.Tab.BIKE));
         }
         page.addView(box, full());
+        // Tiles and the redline stay editable with no bike, as in v0.6.1.
+        DashConfig c = host.dash();
+        LinearLayout dash = ui.group(page, "Dashboard");
+        ui.groupRow(dash, Components.ICON_TUNE, "Edit dashboard",
+                RideModel.dashSummary(c.tiles.size(), c.redline), () -> editing(true));
     }
 
     // ---- bottom bar ----
@@ -613,7 +618,7 @@ final class RideTab {
         plus.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(plus, wrap());
         if (enabled) {
-            ui.tap(row, "Add " + RideModel.tileDescription(r.label, live, r.unit), () -> {
+            ui.tap(row, "Add " + RideModel.tileDescription(r.key, r.label, live, r.unit), () -> {
                 change(host.dash().add(r.key));
                 ui.toast("Added to dashboard");
             });

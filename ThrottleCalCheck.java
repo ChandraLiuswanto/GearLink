@@ -17,12 +17,21 @@ public class ThrottleCalCheck {
         ok("Twist further and try again".equals(ThrottleCal.validate(0.64, 1.5)), "span");
         ok("Sensor reading out of range".equals(ThrottleCal.validate(0.1, 4.1)) && "Sensor reading out of range".equals(ThrottleCal.validate(0.64, 4.95)), "range");
         ok(ThrottleCal.validate(0.64, 4.10) == null, "valid");
+        ok("Twist further and try again".equals(ThrottleCal.validate(4.10, 0.64)), "inverted span");
+        ok(ThrottleCal.validateIdle(0.2) == null && ThrottleCal.validateIdle(0.66) == null
+            && ThrottleCal.validateIdle(4.9) == null, "idle range inclusive");
+        String rangeError = "Sensor reading out of range";
+        ok(rangeError.equals(ThrottleCal.validateIdle(0.19)) && rangeError.equals(ThrottleCal.validateIdle(4.91)), "idle out of range");
+        ok(rangeError.equals(ThrottleCal.validateIdle(Double.NaN))
+            && rangeError.equals(ThrottleCal.validateIdle(Double.POSITIVE_INFINITY)), "idle non-finite");
         Map<String, ThrottleCal> m = new LinkedHashMap<>();
         m.put("bikeA", t); m.put("bikeB", i);
         Map<String, ThrottleCal> p = ThrottleCal.parseAll(ThrottleCal.saveAll(m));
         ok(p.size() == 2 && near(p.get("bikeA").full, 4.10) && Double.isNaN(p.get("bikeA").idle) && near(p.get("bikeB").idle, 0.66), "roundtrip");
         p = ThrottleCal.parseAll("bad\nx\ta\tb\t-\n" + ThrottleCal.saveAll(m));
         ok(p.size() == 2 && ThrottleCal.parseAll(null).isEmpty(), "corrupt");
+        p = ThrottleCal.parseAll("inverted\t4.10\t0.64\t-\n" + ThrottleCal.saveAll(m));
+        ok(p.keySet().equals(m.keySet()), "skip inverted saved calibration");
         ThrottleCal.Steady s = new ThrottleCal.Steady();
         double r = Double.NaN;
         for (long ms = 0; ms < 2000; ms += 100) r = s.feed(ms, 0.64 + (ms % 200 == 0 ? 0.01 : -0.01), true);
@@ -38,6 +47,11 @@ public class ThrottleCalCheck {
         s.feed(1000, 0.64, false);
         ok(Double.isNaN(s.feed(2000, 0.64, true)), "stale resets");
         ok(s.progress(2500) > 0f, "progress");
+        s.reset();
+        for (int ms = 0; ms <= 2000; ms += 125) r = s.feed(ms, 0.64 + 0.05 * ms / 2000, true);
+        ok(Double.isNaN(r), "slow drift leaves the initial band");
+        ok(Double.isNaN(s.feed(3249, 0.69, true)), "restarted drift window not yet steady");
+        ok(near(s.feed(3250, 0.69, true), 0.69), "restarted drift window saves");
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 }

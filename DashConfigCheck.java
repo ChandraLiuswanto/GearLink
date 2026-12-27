@@ -29,6 +29,8 @@ public class DashConfigCheck {
         ok(q.style == DashConfig.Style.FOCUS && q.tiles.isEmpty(), "empty tiles");
         q = DashConfig.parse("tiles=Load|Load|Nope|Mode|O₂");
         ok(q.tiles.equals(L("Load", "Mode", "O₂")), "dedupe");
+        q = DashConfig.parse("tiles=Load|Economy km/L|Economy|Mode");
+        ok(q.tiles.equals(L("Load", "Economy", "Mode")), "drop obsolete economy tile");
         ok(d.add("Load") == d, "dup add");
         ok(d.add("Nope") == d, "unknown add");
         DashConfig f = d;
@@ -41,8 +43,17 @@ public class DashConfigCheck {
         ok(DashConfig.parse(d.redline(7250).save()).redline == 7250, "redline roundtrip");
         DashConfig v6 = DashConfig.parse("style=FOCUS\nmain=RPM\nsecond=Speed\ntiles=Load|Mode");
         ok(v6.tiles.equals(L("Load", "Mode")) && v6.redline == 6000, "v0.6 text");
-        String[][] nk = {{"Economy km/L","km/L"},{"Consumption","L/100 km"},{"Trip economy","km/L"},{"Fuel used","L"},{"CO₂","g/km"},{"Ratio","km/h per 1,000 rpm"},{"Charging",""},{"Idle time","%"},{"Acceleration","km/h/s"},{"Altitude change","m"},{"Warm-up",""},{"Smoothness","/100"},{"Breathing","%"}};
-        for (String[] k : nk) ok(DashConfig.tile(k[0]) != null && DashConfig.tile(k[0]).unit.equals(k[1]), k[0]);
+        String[][] nk = {{"Economy","km/L"},{"Consumption","L/100 km"},{"Trip economy","km/L"},{"Fuel used","L"},{"CO₂","g/km"},{"Ratio","km/h per 1,000 rpm"},{"Charging",""},{"Idle time","%"},{"Acceleration","km/h/s"},{"Altitude change","m"},{"Warm-up",""},{"Smoothness","/100"},{"Breathing","%"}};
+        List<String> newKeys = new ArrayList<>();
+        for (String[] k : nk) {
+            newKeys.add(k[0]);
+            ok(DashConfig.tile(k[0]) != null && DashConfig.tile(k[0]).unit.equals(k[1]), k[0]);
+        }
+        List<String> tileKeys = new ArrayList<>();
+        for (DashConfig.Reading r : DashConfig.TILES) tileKeys.add(r.key);
+        ok(new HashSet<>(tileKeys).size() == tileKeys.size(), "unique tile keys");
+        int legacyTileCount = 21;
+        ok(tileKeys.subList(legacyTileCount, tileKeys.size()).equals(newKeys), "exact v0.7 tile keys");
         ok(d.replace(0, "Load") == d, "replace dup elsewhere");
         ok(d.replace(0, "Throttle").tiles.equals(DT), "replace same");
         ok(d.replace(0, "Mode").tiles.get(0).equals("Mode"), "replace ok");
@@ -58,7 +69,7 @@ public class DashConfigCheck {
         Set<String> g = new HashSet<>();
         for (DashConfig.Reading r : DashConfig.GAUGES) g.add(r.key);
         ok(g.equals(meter), "gauge keys");
-        ok(DashConfig.TILES.size() == 35 && DashConfig.gauge("Nope") == null && DashConfig.tile("Odometer").unit.equals("km"), "catalog");
+        ok(DashConfig.TILES.size() == 34 && DashConfig.gauge("Nope") == null && DashConfig.tile("Odometer").unit.equals("km"), "catalog");
         try { d.tiles.add("x"); ok(false, "mutable"); } catch (UnsupportedOperationException e) { ok(true, ""); }
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }

@@ -57,7 +57,7 @@ final class Derived {
         if (Double.isNaN(v) || Double.isInfinite(v)) return key + ": " + MISSING;
         String num, unit;
         switch (key) {
-            case "Economy": case "Economy km/L": case "Trip economy": num = f(1, v); unit = " km/L"; break;
+            case "Economy": case "Trip economy": num = f(1, v); unit = " km/L"; break;
             case "Consumption": num = f(1, v); unit = " L/100 km"; break;
             case "Fuel used": num = f(2, v); unit = " L"; break;
             case "CO₂": num = f(0, v); unit = " g/km"; break;

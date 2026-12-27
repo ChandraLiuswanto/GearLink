@@ -25,6 +25,7 @@ public class DerivedCheck {
         ok(near(Derived.economy(s), 40.0, 1e-9), "economy 40");
         ok(near(Derived.consumption(s), 2.5, 1e-9), "consumption 2.5");
         ok(Derived.format("Economy", Derived.economy(s)).equals("Economy: 40.0 km/L"), "economy text");
+        ok(Derived.format("Economy km/L", 40).equals("Economy km/L: 40.0"), "obsolete key uses generic format");
         ok(Derived.format("Consumption", Derived.consumption(s)).equals("Consumption: 2.5 L/100 km"), "consumption text");
         ok(nan(Derived.economy(ride(3, 1))) && nan(Derived.consumption(ride(3, 1))), "speed 3");
         ok(Derived.format("Economy", Derived.economy(ride(3, 1))).equals("Economy: —"), "speed 3 text");

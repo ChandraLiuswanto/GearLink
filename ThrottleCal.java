@@ -10,10 +10,15 @@ final class ThrottleCal {
     ThrottleCal(double closed, double full, double idle) { this.closed = closed; this.full = full; this.idle = idle; }
 
     static String validate(double closed, double full) {
-        if (Double.isNaN(closed) || Double.isNaN(full) || closed < MIN_V || closed > MAX_V || full < MIN_V || full > MAX_V)
-            return "Sensor reading out of range";
-        if (Math.abs(full - closed) < MIN_SPAN) return "Twist further and try again";
+        String error = validateIdle(closed);
+        if (error == null) error = validateIdle(full);
+        if (error != null) return error;
+        if (full - closed < MIN_SPAN) return "Twist further and try again";
         return null;
+    }
+
+    static String validateIdle(double v) {
+        return v >= MIN_V && v <= MAX_V ? null : "Sensor reading out of range";
     }
 
     double percent(double tps, int rpm) {
@@ -32,7 +37,7 @@ final class ThrottleCal {
             try {
                 double c = Double.parseDouble(f[1]), fu = Double.parseDouble(f[2]);
                 double i = f[3].equals("-") ? Double.NaN : Double.parseDouble(f[3]);
-                if (Double.isNaN(c) || Double.isNaN(fu) || validate(c, fu) != null) continue;
+                if (validate(c, fu) != null) continue;
                 m.put(f[0], new ThrottleCal(c, fu, i));
             } catch (NumberFormatException e) { }
         }
@@ -59,7 +64,7 @@ final class ThrottleCal {
         /** returns saved volts or NaN */
         double feed(long elapsedMs, double tps, boolean fresh) {
             if (!fresh || Double.isNaN(tps)) { reset(); return Double.NaN; }
-            if (count > 0 && Math.abs(tps - sum / count) > STEADY_V) reset();
+            if (count > 0 && Math.abs(tps - first) > STEADY_V) reset();
             if (count == 0) { startMs = elapsedMs; first = tps; }
             sum += tps; count++;
             if (elapsedMs - startMs >= STEADY_MS) {

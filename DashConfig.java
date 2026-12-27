@@ -32,7 +32,7 @@ final class DashConfig {
         t("Injection", "ms"), t("Ignition", "°"), t("TPS", "V"), t("Intake pressure", "kPa"), t("Ambient pressure", "kPa"),
         t("O₂", "V"), t("Idle control", ""), t("O₂ correction", "%"), t("Short trim", "%"), t("Long trim", "%"),
         t("Fuel status", ""), t("Mode", ""), t("FI count", ""), t("FI code", ""), t("Odometer", "km"),
-        t("Battery", "V"), t("Economy", "km/L"), t("Economy km/L", "km/L"), t("Consumption", "L/100 km"),
+        t("Battery", "V"), t("Economy", "km/L"), t("Consumption", "L/100 km"),
         t("Trip economy", "km/L"), t("Fuel used", "L"), t("CO₂", "g/km"), t("Ratio", "km/h per 1,000 rpm"),
         t("Charging", ""), t("Idle time", "%"), t("Acceleration", "km/h/s"), t("Altitude change", "m"),
         t("Warm-up", ""), t("Smoothness", "/100"), t("Breathing", "%")));

@@ -59,6 +59,27 @@ public class WiringCheck {
             check(readme.contains(t), "README contains " + t);
         check(!readme.contains("only Bluetooth write enables notifications"), "README old write claim gone");
 
+        // 11. v0.7: private settings files, loaded at service start and on bike change; Forget removes them.
+        for (String t : new String[]{"\"throttle-cal\"", "\"auto-trips\"", "HealthLog.fileName(", "ThrottleCal.parseAll(", "ThrottleCal.saveAll(",
+                "AutoTrip.parse(", "AutoTrip.save(", "HealthLog.parse(", "HealthLog.save(", "HealthLog.add("})
+            check(service.contains(t), "service contains " + t);
+        String create = body(service, "void onCreate()");
+        check(create.contains("session.autoTrips(") && create.contains("session.calibrations("), "onCreate loads auto trips and calibrations");
+        check(create.indexOf("session.autoTrips(") > create.indexOf("session = new Session("), "settings applied after Session exists");
+        String setCal = body(service, "void calibration(String key, ThrottleCal cal)");
+        check(setCal.contains("session.calibration(") && setCal.contains("session.key()") && setCal.contains("cals.remove("), "calibration setter saves, resets and updates the current bike");
+        check(body(service, "ThrottleCal calibration(String key)").contains("cals.get("), "calibration getter");
+        String setAuto = body(service, "void autoTrips(boolean on)");
+        check(setAuto.contains("session.autoTrips(on)") && setAuto.contains("autoFile"), "auto trips setter saves and applies");
+        check(body(service, "List<HealthLog.Entry> health(String key)").contains("HealthLog.parse("), "health getter");
+        String forget = body(service, "void forget(String key)");
+        check(forget.contains("session.forget(key)") && forget.contains("cals.remove(key)") && forget.contains("healthFile(key)")
+                && forget.contains(".delete()"), "forget removes calibration and battery trend");
+        check(body(service, "public boolean promote()").contains("foreground(gpsChoice)")
+                && body(service, "private boolean foreground(boolean gps)").contains("startForeground("), "auto trip promotes to the foreground");
+        check(body(service, "public void health(String key, HealthLog.Entry entry)").contains("addHealth("), "health line appended");
+        check(service.contains("getNoBackupFilesDir(), HealthLog.fileName("), "health files outside backup");
+
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 

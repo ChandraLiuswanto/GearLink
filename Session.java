@@ -41,6 +41,12 @@ final class Session {
         void recording(int trip, boolean gps);
         /** The trip ended or never started: stop GPS and leave the foreground. */
         void idle(String reason);
+        /** An automatic trip is about to arm: enter the foreground; false when Android refuses. */
+        boolean promote();
+        /** The GPS choice from the Start bar, applied to automatic trips. */
+        boolean gps();
+        /** A kept trip ended: append its battery and engine health line for the bike. */
+        void health(String key, HealthLog.Entry entry);
     }
 
     static final long CONNECT_MS = 20000, SILENT_MS = 20000, FIX_FRESH_MS = 2000;
@@ -116,6 +122,21 @@ final class Session {
     private File lastTrip;
     private int finishing;
 
+    // v0.7: automatic trips, live derived readings, alerts and per-trip statistics.
+    /** Auto trips setting; off until the service loads it, so a bare Session never starts trips on its own. */
+    boolean autoTrips;
+    private final AutoTrip.Arm arm = new AutoTrip.Arm();
+    private boolean tripAuto;
+    private long tripUtc;
+    private TripStats stats;
+    private Derived.Window window = new Derived.Window();
+    /** Regulator and FI code alerts; always present, renewed for each connection. */
+    Alerts alerts = new Alerts();
+    private java.util.function.Function<String, ThrottleCal> calibrations;
+    private double fuelLh = Double.NaN;
+    private long fuelAt = -1;
+    private String dropReason;
+
     Session(LongSupplier wall, LongSupplier elapsed, Transport transport, History history, Disk disk,
             Executor io, Executor main, Host host, Recent recent) {
         this.wall = wall;
@@ -128,6 +149,7 @@ final class Session {
         this.host = host;
         this.recent = recent;
         this.meter = new Meter(wall, elapsed);
+        meter.sink = this::row;
     }
 
     // ---- state for the UI ----
@@ -154,6 +176,20 @@ final class Session {
     long duration() { return store == null ? 0 : Math.max(0, elapsed.getAsLong() - origin); }
     long saved() { return store == null ? 0 : store.saved(); }
     boolean tripGps() { return tripGps; }
+    void autoTrips(boolean on) { autoTrips = on; }
+    /** The current trip was started automatically. */
+    boolean autoTrip() { return busy() && tripAuto; }
+    /** Live trip statistics, null without a recording trip. */
+    TripStats stats() { return store == null ? null : stats; }
+    /** Rolling Acceleration and Smoothness window for this connection. */
+    Derived.Window window() { return window; }
+    /** Sets the connected bike's throttle calibration; null restores the standard formula. */
+    void calibration(ThrottleCal c) { meter.calibration = c; }
+    /** Looks up each bike's saved calibration when it connects. */
+    void calibrations(java.util.function.Function<String, ThrottleCal> lookup) {
+        calibrations = lookup;
+        if (key != null) meter.calibration = lookup == null ? null : lookup.apply(key);
+    }
     /** A drop is being recovered: the bike is kept, not subscribed, retries or a background wait run. */
     boolean reconnecting() { return key != null && !subscribed && dropAt >= 0; }
     /** The background (Android autoConnect) link is open. */
@@ -254,6 +290,10 @@ final class Session {
         packets = 0;
         message = "Connecting…";
         key = k;
+        arm.connected();
+        window = new Derived.Window();
+        alerts = new Alerts();
+        meter.calibration = calibrations == null ? null : calibrations.apply(k);
         try {
             link = transport.connect(k, false);
         } catch (SecurityException e) {
@@ -365,7 +405,10 @@ final class Session {
 
     /** The link is usable: ends reconnect state and restores the trip's Bluetooth link. */
     private void linked(long now) {
-        if (dropAt >= 0) packets = 0;
+        if (dropAt >= 0) {
+            packets = 0;
+            if (store == null && !arming) arm.connected(); // a reconnect without a trip is a new connection
+        }
         cancelReconnect();
         if (tripLost && store != null) {
             long ms = Math.max(0, now - origin);
@@ -519,6 +562,7 @@ final class Session {
             message = "Connected · receiving telemetry";
             host.changed();
         }
+        if (telemetry) autoStart();
     }
 
     /** Periodic check on the elapsed clock: connection and silence deadlines, gaps and storage health. */
@@ -533,7 +577,7 @@ final class Session {
         }
         if (loggedIn && link != null && subscribed && now >= nextBeat) beat(now);
         if (store != null && dropAt >= 0 && now - Math.max(dropAt, origin) >= DROP_LIMIT_MS) {
-            endTrip("Disconnected", true); // reconnecting continues without a trip
+            endTrip("Disconnected", true, dropReason); // reconnecting continues without a trip
             host.changed();
         }
         if (store != null) {
@@ -605,6 +649,7 @@ final class Session {
         if (dropAt < 0) {
             long now = elapsed.getAsLong();
             dropAt = now;
+            dropReason = reason;
             attempt = 0;
             message = RECONNECTING;
             if (store != null && tripLinked) { // #17: no bt_lost before the trip's first subscription
@@ -677,7 +722,23 @@ final class Session {
     // ---- trips ----
 
     /** Visible Start: arms storage first, then attaches to the existing link or connects. */
-    boolean startTrip(String k, boolean gps) {
+    boolean startTrip(String k, boolean gps) { return startTrip(k, gps, false); }
+
+    /** First telemetry of a connection with Auto trips on starts a trip, once per connection after a manual stop. */
+    private void autoStart() {
+        if (!autoTrips || key == null || !subscribed || !arm.shouldStart(true, busy(), true)) return;
+        if (!host.promote()) {
+            arm.manualStop(); // no retry on every packet; the next connection tries again
+            note("Android did not allow the automatic trip to start. Tap Start trip.");
+            return;
+        }
+        if (!startTrip(key, host.gps(), true)) {
+            arm.manualStop();
+            host.idle(message);
+        }
+    }
+
+    private boolean startTrip(String k, boolean gps, boolean auto) {
         if (busy() || k == null || access != Dashboard.Access.READY || !paired.contains(k)) return false;
         if (key != null && !k.equals(key)) {
             note("Disconnect the other bike before starting a trip.");
@@ -690,11 +751,14 @@ final class Session {
         arming = true;
         tripKey = k;
         tripGps = gps;
+        tripAuto = auto;
+        tripUtc = utc;
         message = "Preparing trip storage…";
         host.changed();
         io.execute(() -> {
             TripStore opened;
             try { opened = disk.open(utc, gps, Meter.header, startup); } catch (IOException | RuntimeException e) { opened = null; }
+            if (opened != null && auto) try { opened.markAuto(); } catch (IOException | RuntimeException ignored) { }
             final TripStore s = opened;
             main.execute(() -> armed(gen, s, attach, k, gps));
         });
@@ -720,7 +784,7 @@ final class Session {
             return;
         }
         if (attach && !k.equals(key)) {
-            seal(s, 0, "Disconnected before the trip started", false, null);
+            seal(s, 0, "Disconnected before the trip started", false, null, null, false);
             message = "Disconnected before the trip started.";
             host.idle(message);
             host.changed();
@@ -731,6 +795,7 @@ final class Session {
         origin = elapsed.getAsLong();
         analysis = new TripAnalysis();
         analysis.events = (ms, line) -> offer("events", ms, line);
+        stats = new TripStats();
         lastFix = -1;
         gpsBlocked = gpsOff = null;
         gpsAvailable = approximate = false;
@@ -738,8 +803,8 @@ final class Session {
         firstIds.clear();
         first = attach ? null : new Meter(() -> firstWall, () -> firstElapsed);
         offer("events", 0, "0,start,,\n");
+        if (tripAuto) offer("events", 0, "0,auto_start,,\n");
         if (attach && !s.startup(meter.info())) { storageFailed(); return; }
-        meter.sink = this::row;
         message = "Recording trip";
         host.recording(gen, gps);
         if (!attach) connect(k);
@@ -747,6 +812,12 @@ final class Session {
     }
 
     private void row(long wallMs, long elapsedMs, int id, byte[] data, String csv) {
+        if (id == 0x23e && data.length >= 2) { fuelLh = Meter.word(data, 0) * .036; fuelAt = elapsedMs; }
+        record(wallMs, elapsedMs, id, data, csv);
+        if (id == 1 && data.length >= 33) live(elapsedMs, data);
+    }
+
+    private void record(long wallMs, long elapsedMs, int id, byte[] data, String csv) {
         TripStore s = store;
         if (s == null) return;
         long ms = elapsedMs - origin;
@@ -758,6 +829,26 @@ final class Session {
             firstElapsed = elapsedMs;
             first.record(id, data);
             if (!s.startup(first.info())) storageFailed();
+        }
+    }
+
+    /** One fresh 0x1 sample: rolling window, alerts (logged as trip events) and trip statistics. */
+    private void live(long elapsedMs, byte[] data) {
+        double throttle = meter.throttle(data);
+        int speed = Meter.u(data, 2), rpm = Meter.word(data, 0);
+        double battery = Meter.u(data, 6) * 18.75 / 256;
+        window.feed(elapsedMs, speed, throttle, true);
+        String code = String.format(Locale.US, "%04X", Meter.word(data, 24));
+        List<String> events = alerts.feed(elapsedMs, battery, rpm > 15000 ? -1 : rpm, code, Meter.u(data, 23), true);
+        long ms = elapsedMs - origin;
+        if (store == null || ms < 0) return;
+        for (String e : events) {
+            String name = e.equals("fi_code") ? "fi_code:" + code : e;
+            offer("events", ms, ms + "," + name + "," + speed + "," + String.format(Locale.US, "%.2f", battery) + "\n");
+        }
+        if (store != null && stats != null) {
+            boolean fuelFresh = fuelAt >= 0 && elapsedMs >= fuelAt && elapsedMs - fuelAt < Meter.FRESH_MS;
+            Meter.sample(stats, ms, data, throttle, fuelFresh ? fuelLh : Double.NaN);
         }
     }
 
@@ -782,12 +873,16 @@ final class Session {
             return true;
         }
         if (store == null) return false;
+        arm.manualStop();
         endTrip(reason, true);
         host.changed();
         return true;
     }
 
-    private void endTrip(String reason, boolean complete) {
+    private void endTrip(String reason, boolean complete) { endTrip(reason, complete, reason); }
+
+    /** Ends the trip; {@code why} is the auto_stop event's reason (the drop reason after a reconnect timeout). */
+    private void endTrip(String reason, boolean complete, String why) {
         if (arming) {
             arming = false;
             host.idle(reason);
@@ -796,26 +891,49 @@ final class Session {
         if (s == null) return;
         store = null;
         tripLinked = false;
-        meter.sink = null;
         long ms = Math.max(0, elapsed.getAsLong() - origin);
         TripAnalysis a = analysis;
         a.events = (t, line) -> s.offer("events", t, line);
         a.tick(ms);
+        boolean auto = tripAuto;
+        if (auto) s.offer("events", ms, ms + ",auto_stop:" + (why == null ? reason : why).replace(',', ' ').replace('\n', ' ') + ",,\n");
         s.offer("events", ms, ms + ",end,,\n");
-        lastTrip = s.dir();
+        TripStats st = stats == null ? new TripStats() : stats;
+        stats = null;
+        tripAuto = false;
+        boolean keep = AutoTrip.keep(auto, st.distanceKm());
+        TripStats.Summary summary = st.summary(tripUtc, auto, ms);
+        lastTrip = keep ? s.dir() : null;
         lastDuration = ms;
         lastRows = s.saved();
         message = reason;
-        seal(s, ms, reason, complete, meter.info());
+        seal(s, ms, reason, complete, meter.info(), keep ? summary.save() : null, !keep);
         tripGps = false;
+        if (keep && tripKey != null) host.health(tripKey, health(summary));
         host.idle(reason);
     }
 
-    private void seal(TripStore s, long ms, String reason, boolean complete, String latest) {
+    static HealthLog.Entry health(TripStats.Summary s) {
+        HealthLog.Entry e = new HealthLog.Entry();
+        e.utc = s.startUtc;
+        e.restV = s.restV;
+        e.crankV = s.minCrankV;
+        e.chargingV = s.chargingV;
+        e.longTrim = s.longTrimWarm;
+        e.idleStd = s.idleStdRpm;
+        return e;
+    }
+
+    /** Finishes on io; then writes the summary, or deletes a discarded auto trip. */
+    private void seal(TripStore s, long ms, String reason, boolean complete, String latest, String summary, boolean discard) {
         finishing++;
         io.execute(() -> {
             String failure = null;
             try { s.finish(ms, reason, complete, latest); } catch (IOException | RuntimeException e) { failure = "Could not finish the trip. It will be recovered on next start."; }
+            if (failure == null) try {
+                if (discard) TripStore.delete(s.dir());
+                else if (summary != null) s.summary(summary);
+            } catch (IOException | RuntimeException ignored) { } // a missing summary is replayed from the rows later
             final String f = failure;
             final long rows = s.saved();
             main.execute(() -> {

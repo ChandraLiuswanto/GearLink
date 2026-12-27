@@ -5,7 +5,7 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 class Meter {
     private static final String MISSING = "—";
-    private static final long FRESH_MS = 2000;
+    static final long FRESH_MS = 2000;
 
     private enum BikeField {
         HOURS(0xf1a1, "ECU powered hours", 4, b -> String.format(Locale.US, "%.2f h", dword(b, 0) / 3600.0)),
@@ -59,6 +59,8 @@ class Meter {
     }
 
     Sink sink;
+    /** Saved throttle calibration of the connected bike; null uses the standard formula b[8]*125/256. */
+    ThrottleCal calibration;
     private final LongSupplier wallClock, elapsedClock;
 
     Meter() {
@@ -108,7 +110,7 @@ class Meter {
         if(id==1 && b.length>=33){
             rpm=word(data,0);if(rpm>15000)rpm=-1;
             fields=String.format(Locale.US,"RPM: %s;Speed: %d km/h;Battery: %.2f V;Throttle: %.1f %%;Intake air: %d °C;Temp channel: %d °C;Load: %.1f %%;Intake pressure: %.1f kPa;Ambient pressure: %.1f kPa;Injection: %.1f ms;Ignition: %d °;TPS: %.2f V;O₂: %.2f V;Idle control: %.1f;O₂ correction: %.1f %%;Short trim: %.1f %%;Long trim: %.1f %%;Fuel status: %d;Mode: %d;FI count: %d;FI code: %04X",
-                rpm<0?"—":String.valueOf(rpm),b[2],b[6]*18.75/256,b[8]*125./256,b[15]-30,b[14]-30,b[27]*100./255,b[16]*127./256,b[18]*127./256,b[3]*.5,b[4]-30,b[7]*5./256,b[11]*5./256,b[5]*.5,(b[22]-50)*100./256,(b[29]-128)*100./256,(b[30]-128)*100./256,b[26],b[20]-128,b[23],word(data,24));
+                rpm<0?"—":String.valueOf(rpm),b[2],b[6]*18.75/256,throttle(data),b[15]-30,b[14]-30,b[27]*100./255,b[16]*127./256,b[18]*127./256,b[3]*.5,b[4]-30,b[7]*5./256,b[11]*5./256,b[5]*.5,(b[22]-50)*100./256,(b[29]-128)*100./256,(b[30]-128)*100./256,b[26],b[20]-128,b[23],word(data,24));
         }else if(id==0x23e && b.length>=2)fields=String.format(Locale.US,"Fuel flow: %.2f L/h",word(data,0)*.036);
         else if(b.length>=4){
             long n=dword(data,0);
@@ -130,6 +132,24 @@ class Meter {
         Sink listener = sink;
         if (listener != null) listener.row(wallMs, elapsedMs, id, data.clone(), csv);
         return rpm;
+    }
+
+    /** Throttle % of a 0x1 record: calibrated from TPS volts when a calibration is set. */
+    double throttle(byte[] data) { return throttle(data, calibration); }
+
+    static double throttle(byte[] data, ThrottleCal cal) {
+        if (cal == null) return u(data, 8) * 125. / 256;
+        int rpm = word(data, 0);
+        return cal.percent(u(data, 7) * 5. / 256, rpm > 15000 ? 0 : rpm);
+    }
+
+    /** Feeds one 0x1 record to trip statistics with the decoder's scales; an invalid RPM skips the sample. */
+    static void sample(TripStats t, long ms, byte[] d, double throttle, double fuelLh) {
+        if (d.length < 33) return;
+        int rpm = word(d, 0);
+        if (rpm > 15000) return;
+        t.sample(ms, u(d, 2), fuelLh, rpm, throttle, u(d, 6) * 18.75 / 256, u(d, 14) - 30, u(d, 15) - 30,
+                u(d, 18) * 127. / 256, (u(d, 30) - 128) * 100. / 256, u(d, 26), u(d, 11) * 5. / 256, u(d, 3) * .5);
     }
 
     String fresh(String key, long now) {

@@ -11,7 +11,7 @@ public class Check {
         Runnable[] checks = { Check::parser, Check::freshness, Check::scalarInfo,
                 Check::identifiers, Check::researchInfo, Check::latestRecords,
                 Check::rollover, Check::connectionReset, Check::sinkRows, Check::infoSplit,
-                Check::fuelTrims };
+                Check::fuelTrims, Check::calibratedThrottle };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
@@ -29,6 +29,38 @@ public class Check {
         f[34] = (byte) shortRaw; f[35] = (byte) longRaw; f[39] = 0;
         for (int i = 0; i < 39; i++) f[39] -= f[i];
         return f;
+    }
+
+    private static byte[] throttleFrame(int tpsRaw, int throttleRaw, int rpm) {
+        byte[] f = rpmFrame(rpm >> 8, rpm & 255);
+        f[12] = (byte) tpsRaw; f[13] = (byte) throttleRaw; f[39] = 0;
+        for (int i = 0; i < 39; i++) f[39] -= f[i];
+        return f;
+    }
+
+    // v0.7: a saved calibration changes only the Throttle text; raw bytes and TPS volts stay as received.
+    private static void calibratedThrottle() {
+        Meter m = new Meter();
+        byte[] f = throttleFrame(210, 64, 0);
+        m.feed(f);
+        assert m.live.get("Throttle").equals("Throttle: 31.3 %") : m.live.get("Throttle");
+        String plain = m.rows.getLast();
+        m.calibration = new ThrottleCal(0.64, 4.10, Double.NaN);
+        m.feed(f);
+        assert m.live.get("Throttle").equals("Throttle: 100.0 %") : m.live.get("Throttle");
+        assert m.live.get("TPS").equals("TPS: 4.10 V") : m.live.get("TPS");
+        String cal = m.rows.getLast();
+        assert cal.contains("," + Meter.hex(Arrays.copyOfRange(f, 5, 38)) + ",") : cal;
+        assert cal.split(",")[2].equals(plain.split(",")[2]) : "raw hex unchanged";
+        assert Math.abs(m.throttle(Arrays.copyOfRange(f, 5, 38)) - 100.0) < 1e-9;
+        m.feed(throttleFrame(121, 0, 0)); // 2.36 V
+        assert m.live.get("Throttle").equals("Throttle: 49.8 %") : m.live.get("Throttle");
+        m.calibration = new ThrottleCal(0.64, 4.10, 0.80);
+        m.feed(throttleFrame(Math.round(0.80f * 256 / 5), 0, 1500)); // engine running uses the idle point
+        assert m.live.get("Throttle").equals("Throttle: 0.0 %") : m.live.get("Throttle");
+        m.calibration = null;
+        m.feed(f);
+        assert m.live.get("Throttle").equals("Throttle: 31.3 %") : "null calibration keeps the standard formula";
     }
 
     // The ECU reports "no correction" as raw 0x80, seen in every open-loop and engine-off sample.

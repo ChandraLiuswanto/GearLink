@@ -101,11 +101,15 @@ public class SessionCheck {
     }
 
     static final class Host implements Session.Host {
-        int changes, started, idle;
+        int changes, started, idle, promoted;
         int trip = -1;
-        boolean gps;
-        String reason;
+        boolean gps, refuse, gpsChoice;
+        String reason, healthKey;
+        final List<HealthLog.Entry> healths = new ArrayList<HealthLog.Entry>();
         public void changed() { changes++; }
+        public boolean promote() { promoted++; return !refuse; }
+        public boolean gps() { return gpsChoice; }
+        public void health(String key, HealthLog.Entry e) { healthKey = key; healths.add(e); }
         public void recording(int trip, boolean gps) { started++; this.trip = trip; this.gps = gps; }
         public void idle(String reason) { idle++; this.reason = reason; }
     }
@@ -291,6 +295,13 @@ public class SessionCheck {
         rejectWithTelemetry();
         splitReplyAfterAccept();
         loginChunkFailsAfterAccept();
+        autoStart();
+        autoStop();
+        autoDiscard();
+        autoRearm();
+        tripEndRecords();
+        calibrationLive();
+        liveWindow();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -1924,5 +1935,250 @@ public class SessionCheck {
         h.s.written(hl, false, 133);
         eq(h.transport.writes.size(), 5);
         ok(starts(h.transport.writes.get(4), 0xA6, 1, 5, 0x8B) && h.s.subscribed(), "heartbeat failure skips the frame");
+    }
+
+    // ---- v0.7: automatic trips, calibration and trip statistics ----
+
+    static Rig auto() throws IOException { Rig r = new Rig(); r.s.autoTrips(true); return r; }
+
+    /** Feeds a 0x1 record at {@code speed} every 500 ms for {@code ms}, preceded by a fuel-flow record. */
+    static void drive(Rig r, Object link, int speed, long ms) {
+        for (long t = 0; t < ms; t += 500) {
+            r.advance(500);
+            r.feed(link, 0x23e, new byte[]{0, 28});
+            r.feed(link, 1, engine(4000, speed, 191, 20));
+        }
+    }
+
+    static int count(String all, String what) { return all.split(java.util.regex.Pattern.quote(what), -1).length - 1; }
+
+    static void autoStart() throws Exception {
+        Rig r = auto();
+        Object link = r.subscribe(BIKE);
+        ok(!r.s.busy() && r.host.promoted == 0, "no trip before telemetry");
+        r.feed(link, 1, engine(1200, 0, 191, 20));
+        ok(r.s.recording() && r.s.autoTrip() && r.host.promoted == 1 && r.host.started == 1, "first telemetry starts an auto trip");
+        ok(r.s.stats() != null && r.s.window() != null && r.s.alerts != null, "live stats while recording");
+        File dir = r.s.trip().dir();
+        ok(TripStore.auto(dir), "auto marker written");
+        r.advance(100);
+        r.feed(link, 1, engine(1200, 0, 191, 20));
+        eq(r.host.started, 1);
+        // Auto trips off: nothing starts.
+        Rig d = new Rig();
+        Object dl = d.subscribe(BIKE);
+        d.feed(dl, 1, engine(1200, 0, 191, 20));
+        ok(!d.s.busy() && !d.s.autoTrip() && d.host.promoted == 0 && d.s.stats() == null, "off: nothing starts");
+        // Login rejected: no trip.
+        Rig l = new Rig().withLogin();
+        l.s.autoTrips(true);
+        Object ll = l.loginSent();
+        ok(!l.s.busy(), "no trip while logging in");
+        l.reply(ll, 0);
+        ok(!l.s.busy() && l.host.promoted == 0, "rejected login: no trip");
+        // Accepted login without telemetry: no trip until telemetry arrives.
+        Rig a = new Rig().withLogin();
+        a.s.autoTrips(true);
+        Object al = a.loginSent();
+        a.reply(al, 1);
+        ok(!a.s.busy(), "accepted login alone starts nothing");
+        a.feed(al, 1, engine(1200, 0, 191, 20));
+        ok(a.s.recording() && a.s.autoTrip(), "telemetry after login starts the trip");
+        // No telemetry: the silence drop starts nothing.
+        Rig q = auto();
+        q.subscribe(BIKE);
+        q.tickTo(q.elapsed[0] + Session.SILENT_MS + 500, false);
+        ok(!q.s.busy() && q.host.promoted == 0, "silent bike: no trip");
+        // Android refuses the foreground service: no trip and no retry on every packet.
+        Rig f = auto();
+        f.host.refuse = true;
+        Object fl = f.subscribe(BIKE);
+        f.feed(fl, 1, engine(1200, 0, 191, 20));
+        f.advance(100);
+        f.feed(fl, 1, engine(1200, 0, 191, 20));
+        ok(!f.s.busy() && f.host.promoted == 1, "refused once, not retried");
+        // A manual Start before telemetry stays manual.
+        Rig m = auto();
+        Object ml = m.subscribe(BIKE);
+        ok(m.s.startTrip(BIKE, false), "manual start");
+        m.feed(ml, 1, engine(1200, 0, 191, 20));
+        ok(m.s.recording() && !m.s.autoTrip() && m.host.started == 1 && m.host.promoted == 0, "manual trip not auto");
+        ok(!TripStore.auto(m.s.trip().dir()), "no auto marker on manual trip");
+        // The GPS choice applies to auto trips.
+        Rig g = auto();
+        g.host.gpsChoice = true;
+        Object gl = g.subscribe(BIKE);
+        g.feed(gl, 1, engine(1200, 0, 191, 20));
+        ok(g.s.recording() && g.s.tripGps() && g.host.gps, "auto trip uses GPS choice");
+    }
+
+    static void autoStop() throws Exception {
+        Rig r = auto();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(4000, 60, 191, 20));
+        File dir = r.s.trip().dir();
+        drive(r, link, 60, 40_000);
+        r.s.connection(link, false, false, 8);
+        ok(r.s.recording() && r.s.reconnecting(), "drop keeps the auto trip");
+        r.tickTo(r.elapsed[0] + 2000, false);
+        Object next = r.transport.last();
+        r.succeed(next);
+        r.advance(100);
+        r.feed(next, 1, engine(4000, 60, 191, 20));
+        ok(r.s.recording() && r.s.trip().dir().equals(dir) && r.host.started == 1, "reconnect within 5 min continues");
+        r.s.connection(next, false, false, 19);
+        long drop = r.elapsed[0];
+        r.tickTo(drop + Session.DROP_LIMIT_MS, true);
+        ok(!r.s.recording(), "ended after 5 min");
+        ok(TripStore.metadata(dir).contains("\"reason\":\"Disconnected\""), TripStore.metadata(dir));
+        String ev = lines(dir, "events").toString();
+        ok(ev.contains("bt_lost") && ev.contains("bt_restored") && count(ev, "0,auto_start,,") == 1, ev);
+        ok(ev.contains(",auto_stop:Disconnected · GATT 19,,") && ev.indexOf("auto_stop") < ev.indexOf(",end,"), ev);
+        // The bike returning later is a new connection: a new auto trip.
+        Object bg = r.transport.last();
+        r.succeed(bg);
+        r.feed(bg, 1, engine(1200, 0, 191, 20));
+        ok(r.s.recording() && r.s.autoTrip() && !r.s.trip().dir().equals(dir), "new auto trip after reconnect");
+        // Disconnect ends at once.
+        Rig x = auto();
+        Object xl = x.subscribe(BIKE);
+        x.feed(xl, 1, engine(4000, 60, 191, 20));
+        File xd = x.s.trip().dir();
+        drive(x, xl, 60, 40_000);
+        x.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(!x.s.recording() && !x.s.autoTrip(), "disconnect ends at once");
+        ok(lines(xd, "events").toString().contains("auto_stop:Disconnected. Reconnect when ready."), lines(xd, "events").toString());
+    }
+
+    static void autoDiscard() throws Exception {
+        // Auto trip of 0.3 km: deleted at its end.
+        Rig r = auto();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(4000, 36, 191, 20));
+        File dir = r.s.trip().dir();
+        drive(r, link, 36, 30_000);
+        double km = r.s.stats().distanceKm();
+        ok(km > 0.25 && km < 0.35, "0.3 km " + km);
+        r.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(!dir.exists() && TripStore.list(r.root).isEmpty(), "short auto trip deleted");
+        ok(r.s.lastTrip() == null && r.host.healths.isEmpty(), "no last trip or health entry for a discarded trip");
+        // Manual trip of 0.3 km: kept with a summary.
+        Rig m = new Rig();
+        Object ml = m.subscribe(BIKE);
+        m.s.startTrip(BIKE, false);
+        File md = m.s.trip().dir();
+        m.feed(ml, 1, engine(4000, 36, 191, 20));
+        drive(m, ml, 36, 30_000);
+        m.s.stopTrip(m.host.trip, "Stopped by user");
+        TripStats.Summary ms = TripStats.Summary.parse(TripStore.summaryOf(md));
+        ok(md.exists() && ms != null && !ms.auto && ms.km > 0.25 && ms.km < 0.35 && !TripStore.auto(md), "manual short trip kept");
+        ok(m.host.healths.size() == 1 && BIKE.equals(m.host.healthKey), "health entry for a kept trip");
+        // Auto trip of 0.6 km: kept, marked auto.
+        Rig k = auto();
+        Object kl = k.subscribe(BIKE);
+        k.feed(kl, 1, engine(4000, 36, 191, 20));
+        File kd = k.s.trip().dir();
+        drive(k, kl, 36, 60_000);
+        k.s.disconnect("Disconnected. Reconnect when ready.");
+        TripStats.Summary ks = TripStats.Summary.parse(TripStore.summaryOf(kd));
+        ok(kd.exists() && ks != null && ks.auto && ks.km >= 0.5 && TripStore.auto(kd), "long auto trip kept");
+        eq(k.s.lastTrip(), kd);
+    }
+
+    static void autoRearm() throws Exception {
+        Rig r = auto();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(1200, 0, 191, 20));
+        ok(r.s.autoTrip(), "auto");
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        r.advance(500);
+        r.feed(link, 1, engine(1200, 0, 191, 20));
+        r.advance(500);
+        r.feed(link, 1, engine(1200, 0, 191, 20));
+        ok(!r.s.busy() && r.host.started == 1, "no auto start after a manual stop while connected");
+        ok(r.s.startTrip(BIKE, false) && r.s.recording() && !r.s.autoTrip(), "manual Start still works");
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        r.s.disconnect("Disconnected. Reconnect when ready.");
+        Object again = r.subscribe(BIKE);
+        r.feed(again, 1, engine(1200, 0, 191, 20));
+        ok(r.s.recording() && r.s.autoTrip(), "next connection starts an auto trip");
+        // Stopped from the notification counts as a manual stop too.
+        Rig n2 = auto();
+        Object nl = n2.subscribe(BIKE);
+        n2.feed(nl, 1, engine(1200, 0, 191, 20));
+        n2.s.stopTrip(n2.host.trip, "Stopped from notification");
+        n2.advance(500);
+        n2.feed(nl, 1, engine(1200, 0, 191, 20));
+        ok(!n2.s.busy(), "notification stop re-arms only on the next connection");
+        // Switching Auto trips off while connected stops new auto trips.
+        Rig o = auto();
+        o.s.autoTrips(false);
+        Object ol = o.subscribe(BIKE);
+        o.feed(ol, 1, engine(1200, 0, 191, 20));
+        ok(!o.s.busy() && !o.s.autoTrips, "setting off");
+    }
+
+    static byte[] engineFi(int rpm, int speed, int count, int code) {
+        byte[] d = engine(rpm, speed, 191, 20);
+        d[23] = (byte) count; d[24] = (byte) (code >> 8); d[25] = (byte) code;
+        return d;
+    }
+
+    static void tripEndRecords() throws Exception {
+        Rig r = auto();
+        Object link = r.subscribe(BIKE);
+        r.feed(link, 1, engine(0, 0, 172, 0)); // key on, engine off, 12.6 V
+        File dir = r.s.trip().dir();
+        long wallStart = r.wall[0];
+        for (int i = 0; i < 40; i++) { r.advance(100); r.feed(link, 1, engine(0, 0, 172, 0)); }
+        drive(r, link, 36, 60_000);
+        r.advance(500);
+        r.feed(link, 1, engineFi(4000, 36, 1, 0x0123));
+        ok(r.s.alerts.active().size() == 1 && "0123".equals(r.s.alerts.active().get(0).code), "FI alert active");
+        r.s.stopTrip(r.host.trip, "Stopped by user");
+        String ev = lines(dir, "events").toString();
+        ok(ev.contains(",fi_code:0123,36,"), ev);
+        TripStats.Summary s = TripStats.Summary.parse(TripStore.summaryOf(dir));
+        ok(s != null && s.auto && s.startUtc == wallStart && s.fuelL > 0 && s.kmL > 30 && s.kmL < 40, "summary " + TripStore.summaryOf(dir));
+        ok(Math.abs(s.restV - 172 * 18.75 / 256) < 0.01, "rest V " + s.restV);
+        ok(r.host.healths.size() == 1, "health entry");
+        HealthLog.Entry h = r.host.healths.get(0);
+        ok(h.utc == wallStart && Math.abs(h.restV - s.restV) < 1e-9 && Math.abs(h.chargingV - 191 * 18.75 / 256) < 0.01, "health values");
+        eq(r.host.healthKey, BIKE);
+        ok(r.s.stats() == null && !r.s.autoTrip(), "stats cleared after the trip");
+        // Alerts are present without a trip too.
+        Rig n = new Rig();
+        Object nl = n.subscribe(BIKE);
+        n.feed(nl, 1, engineFi(1200, 0, 1, 0x0123));
+        ok(n.s.alerts.active().size() == 1, "alerts without trip");
+    }
+
+    static void calibrationLive() throws Exception {
+        ThrottleCal cal = new ThrottleCal(0.64, 4.10, Double.NaN);
+        Rig r = auto();
+        r.s.calibrations(k -> BIKE.equals(k) ? cal : null);
+        Object link = r.subscribe(BIKE);
+        ok(r.s.meter.calibration == cal, "current bike's calibration loaded on connect");
+        r.feed(link, 1, engine(0, 0, 172, 0));
+        File dir = r.s.trip().dir();
+        r.s.calibration(null);
+        ok(r.s.meter.calibration == null && r.s.recording(), "reset keeps recording");
+        r.s.calibration(cal);
+        for (int i = 0; i < 100; i++) { r.advance(100); r.feed(link, 1, engine(0, 0, 172, 0)); }
+        ok(r.s.recording() && r.s.stats() != null && r.s.stats().maxRpm() == 0, "calibration suppresses nothing");
+        r.s.disconnect("Disconnected. Reconnect when ready.");
+        ok(!dir.exists(), "parked calibration trip discarded by the 0.5 km rule");
+        r.subscribe(OTHER);
+        ok(r.s.meter.calibration == null, "bike change loads that bike's calibration");
+    }
+
+    static void liveWindow() throws Exception {
+        Rig r = new Rig();
+        Object link = r.subscribe(BIKE);
+        for (int i = 0; i <= 10; i++) { r.feed(link, 1, engine(3000, i * 2, 191, 20)); r.advance(100); }
+        ok(Math.abs(r.s.window().accel() - 20) < 1e-9 && !r.s.busy(), "window works without a trip " + r.s.window().accel());
+        r.s.disconnect("Disconnected. Reconnect when ready.");
+        r.subscribe(BIKE);
+        ok(Double.isNaN(r.s.window().accel()), "new connection, new window");
     }
 }

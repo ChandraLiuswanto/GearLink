@@ -52,7 +52,11 @@ public class RecorderService extends Service {
     private final Map<String, BluetoothDevice> paired = new LinkedHashMap<>();
     private final List<Runnable> listeners = new ArrayList<>();
     private BluetoothAdapter adapter;
-    private AtomicFile loginFile, phoneFile, history, gpsFile, dashFile;
+    private AtomicFile loginFile, phoneFile, history, gpsFile, dashFile, calFile, autoFile;
+    /** v0.7 settings: throttle calibration per bike, Auto trips (on by default), battery and engine history per bike. */
+    private final Map<String, ThrottleCal> cals = new LinkedHashMap<>();
+    private boolean autoTrips = true;
+    private final Map<String, List<HealthLog.Entry>> healthCache = new HashMap<>();
     private DashConfig dash = DashConfig.defaults();
     private LocationManager locations;
     private LocationListener gpsListener;
@@ -92,6 +96,8 @@ public class RecorderService extends Service {
         phoneFile = new AtomicFile(new File(getNoBackupFilesDir(), "phone-id"));
         gpsFile = new AtomicFile(new File(getNoBackupFilesDir(), "gps-choice"));
         dashFile = new AtomicFile(new File(getNoBackupFilesDir(), "dashboard"));
+        calFile = new AtomicFile(new File(getNoBackupFilesDir(), "throttle-cal"));
+        autoFile = new AtomicFile(new File(getNoBackupFilesDir(), "auto-trips"));
         adapter = getSystemService(BluetoothManager.class).getAdapter();
         locations = getSystemService(LocationManager.class);
         String note = null;
@@ -113,10 +119,14 @@ public class RecorderService extends Service {
             List<String> lines = read(dashFile);
             dash = lines.isEmpty() ? DashConfig.defaults() : DashConfig.parse(String.join("\n", lines));
         } catch (IOException ignored) { dash = DashConfig.defaults(); }
+        try { cals.putAll(ThrottleCal.parseAll(String.join("\n", read(calFile)))); } catch (IOException ignored) { } // corrupt = uncalibrated
+        try { autoTrips = AutoTrip.parse(String.join("\n", read(autoFile))); } catch (IOException ignored) { autoTrips = true; }
         session = new Session(System::currentTimeMillis, SystemClock::elapsedRealtime, transport, this::saveHistory,
                 (utc, gps, header, startup) -> TripStore.open(root, utc, gps, header, startup),
                 IO, ui::post, host, recent);
         session.logins(logins, phone, this::saveLogins);
+        session.autoTrips(autoTrips);
+        session.calibrations(cals::get); // applied on every connect, so a bike change loads that bike's calibration
         if (note != null) session.note(note);
         synchronized (RecorderService.class) {
             if (!recovered) {
@@ -154,8 +164,66 @@ public class RecorderService extends Service {
     Map<String, BluetoothDevice> paired() { return paired; }
     boolean gpsChoice() { return gpsChoice; }
 
-    /** Session saves the remembered-devices file itself. */
-    void forget(String key) { session.forget(key); }
+    /** Session saves the remembered-devices file itself; the bike's calibration and battery trend go too. */
+    void forget(String key) {
+        session.forget(key);
+        if (key == null) return;
+        if (cals.remove(key) != null) saveCals();
+        healthCache.remove(key);
+        AtomicFile file = healthFile(key);
+        IO.execute(() -> file.delete());
+    }
+
+    ThrottleCal calibration(String key) { return key == null ? null : cals.get(key); }
+
+    /** Saves or (with null) resets a bike's calibration; the connected bike uses it at once. */
+    void calibration(String key, ThrottleCal cal) {
+        if (key == null) return;
+        if (cal == null) cals.remove(key);
+        else cals.put(key, cal);
+        saveCals();
+        if (key.equals(session.key())) session.calibration(cal);
+    }
+
+    private void saveCals() {
+        String text = ThrottleCal.saveAll(new LinkedHashMap<>(cals));
+        AtomicFile file = calFile;
+        IO.execute(() -> { try { write(file, text); } catch (IOException e) { ui.post(() -> session.note("Could not save the throttle calibration.")); } });
+    }
+
+    boolean autoTrips() { return autoTrips; }
+
+    void autoTrips(boolean on) {
+        autoTrips = on;
+        session.autoTrips(on);
+        AtomicFile file = autoFile;
+        String text = AutoTrip.save(on);
+        IO.execute(() -> { try { write(file, text); } catch (IOException e) { ui.post(() -> session.note("Could not save the Auto trips setting.")); } });
+    }
+
+    /** Battery and engine health per trip for one bike, newest first. */
+    List<HealthLog.Entry> health(String key) {
+        if (key == null) return Collections.emptyList();
+        List<HealthLog.Entry> list = healthCache.get(key);
+        if (list == null) {
+            try { list = HealthLog.parse(String.join("\n", read(healthFile(key)))); } catch (IOException e) { list = new ArrayList<>(); }
+            healthCache.put(key, list);
+        }
+        return Collections.unmodifiableList(list);
+    }
+
+    private AtomicFile healthFile(String key) {
+        return new AtomicFile(new File(getNoBackupFilesDir(), HealthLog.fileName(key)));
+    }
+
+    private void addHealth(String key, HealthLog.Entry entry) {
+        if (key == null || entry == null) return;
+        List<HealthLog.Entry> next = HealthLog.add(health(key), entry);
+        healthCache.put(key, next);
+        String text = HealthLog.save(next);
+        AtomicFile file = healthFile(key);
+        IO.execute(() -> { try { write(file, text); } catch (IOException ignored) { } });
+    }
 
     void gpsChoice(boolean on) {
         gpsChoice = on;
@@ -176,21 +244,27 @@ public class RecorderService extends Service {
     /** Visible Start only. Returns an error message, or null when the trip is arming. */
     String beginTrip(String key, boolean gps) {
         if (session.busy()) return null;
+        if (!foreground(gps)) return "Android did not allow recording to start. Keep GearLink open and retry.";
+        if (!session.startTrip(key, gps)) {
+            leaveForeground();
+            return session.message();
+        }
+        return null;
+    }
+
+    /** Enters the foreground for a trip; false (and back to background) when Android refuses. */
+    private boolean foreground(boolean gps) {
         boolean location = gps && (granted(FINE) || granted(COARSE));
         try {
             startForegroundService(new Intent(this, RecorderService.class).setAction(START));
             startForeground(NOTIFICATION, notification(-1), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                     | (location ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0));
             foreground = true;
+            return true;
         } catch (RuntimeException e) {
             leaveForeground();
-            return "Android did not allow recording to start. Keep GearLink open and retry.";
+            return false;
         }
-        if (!session.startTrip(key, gps)) {
-            leaveForeground();
-            return session.message();
-        }
-        return null;
     }
 
     void updateAccess() {
@@ -243,6 +317,12 @@ public class RecorderService extends Service {
             stopLocation();
             leaveForeground();
         }
+
+        public boolean promote() { return foreground(gpsChoice); }
+
+        public boolean gps() { return gpsChoice; }
+
+        public void health(String key, HealthLog.Entry entry) { addHealth(key, entry); }
     };
 
     private void leaveForeground() {

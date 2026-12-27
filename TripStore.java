@@ -25,6 +25,8 @@ public final class TripStore {
     static final String EVENTS_HEADER = "elapsed_ms,event,speed_kmh,battery_v\n";
     static final String TIMING_HEADER = "row,elapsed_ms\n";
     static final String[] STREAMS = {"ecu", "gps", "events"};
+    /** v0.7: saved TripStats.Summary text, and the marker of an automatically started trip. */
+    static final String SUMMARY = "summary", AUTO = "auto";
     private static final int FRAME = 4 + 1 + 8;
     private static final String JOURNAL = "journal", COMMIT = "commit", ACTIVE = "active", START = "start",
             HEADER = "header", STARTUP = "startup", BIKE = "bike-info.json", TRIP = "trip.json";
@@ -80,6 +82,65 @@ public final class TripStore {
     }
 
     public File dir() { return dir; }
+
+    /** Writes the trip summary (TripStats.Summary.save) once the trip is sealed. */
+    void summary(String text) throws IOException { atomic(new File(dir, SUMMARY), text == null ? "" : text); }
+
+    /** Marks this trip as started automatically. */
+    void markAuto() throws IOException { atomic(new File(dir, AUTO), "auto\n"); }
+
+    /** The saved summary text, or null for old trips and unreadable files. */
+    static String summaryOf(File dir) {
+        File f = new File(dir, SUMMARY);
+        if (!f.isFile()) return null;
+        try { return text(f); } catch (IOException e) { return null; }
+    }
+
+    static boolean auto(File dir) { return new File(dir, AUTO).isFile(); }
+
+    /** Replays the committed 0x1 rows through TripStats with the standard throttle formula. */
+    static TripStats stats(File dir) throws IOException {
+        TripStats t = new TripStats();
+        double[] fuel = {Double.NaN};
+        long[] fuelAt = {-1};
+        read(dir, "ecu", (ms, line) -> {
+            String[] p = line.split(",", 4);
+            if (p.length < 3 || !p[1].startsWith("0x") || !p[2].startsWith("0x")) return;
+            int id;
+            byte[] d;
+            try { id = Integer.parseInt(p[1].substring(2), 16); d = unhex(p[2].substring(2)); }
+            catch (RuntimeException e) { return; }
+            if (id == 0x23e && d.length >= 2) { fuel[0] = Meter.word(d, 0) * .036; fuelAt[0] = ms; }
+            else if (id == 1 && d.length >= 33) {
+                boolean fresh = fuelAt[0] >= 0 && ms >= fuelAt[0] && ms - fuelAt[0] < Meter.FRESH_MS;
+                Meter.sample(t, ms, d, Meter.throttle(d, null), fresh ? fuel[0] : Double.NaN);
+            }
+        });
+        return t;
+    }
+
+    private static byte[] unhex(String h) {
+        if (h.length() % 2 != 0) throw new IllegalArgumentException("odd hex");
+        byte[] out = new byte[h.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(h.charAt(2 * i), 16), lo = Character.digit(h.charAt(2 * i + 1), 16);
+            if (hi < 0 || lo < 0) throw new IllegalArgumentException("hex");
+            out[i] = (byte) (hi * 16 + lo);
+        }
+        return out;
+    }
+
+    /** A sealed auto trip without a summary: deleted under 0.5 km, otherwise its replayed summary is written. */
+    static void settle(File dir) throws IOException {
+        if (!isTrip(dir) || !auto(dir) || summaryOf(dir) != null || new File(dir, ACTIVE).exists()) return;
+        TripStats t = stats(dir);
+        if (!AutoTrip.keep(true, t.distanceKm())) { delete(dir); return; }
+        long utc = 0;
+        try { utc = Long.parseLong(text(new File(dir, START)).split("\n")[0].trim()); } catch (RuntimeException ignored) { }
+        long[] last = {0};
+        scan(dir, -1, committed(dir), (stream, ms, line) -> { if (ms > last[0]) last[0] = ms; });
+        atomic(new File(dir, SUMMARY), t.summary(utc, true, last[0]).save());
+    }
     public long saved() { return saved; }
     public boolean failed() { return failed; }
     int pending() { return queue.size(); }
@@ -210,6 +271,10 @@ public final class TripStore {
             }
             if (!new File(dir, ACTIVE).delete()) throw new IOException("Cannot recover trip");
         }
+        // Interrupted auto trips (and any sealed before their summary was written) get the 0.5 km rule.
+        for (File dir : dirs) {
+            try { settle(dir); } catch (IOException | RuntimeException ignored) { }
+        }
     }
 
     /** Trip directories, newest start first. */
@@ -235,7 +300,7 @@ public final class TripStore {
     public static void delete(File dir) throws IOException {
         if (!isTrip(dir)) throw new IOException("Not a trip");
         if (new File(dir, ACTIVE).exists()) throw new IOException("Trip is still recording");
-        Set<String> own = new HashSet<String>(Arrays.asList(JOURNAL, COMMIT, START, HEADER, STARTUP, BIKE, TRIP));
+        Set<String> own = new HashSet<String>(Arrays.asList(JOURNAL, COMMIT, START, HEADER, STARTUP, BIKE, TRIP, SUMMARY, AUTO));
         File[] files = dir.listFiles();
         if (files != null) for (File f : files) {
             String name = f.getName();

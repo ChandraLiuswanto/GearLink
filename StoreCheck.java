@@ -71,6 +71,7 @@ public class StoreCheck {
         exports();
         timed();
         replay();
+        autoRecovery();
         for (File t : temps) wipe(t);
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
@@ -409,5 +410,58 @@ public class StoreCheck {
         ok(bike.contains("\"startup\":\"Experimental bike information\\nVIN: SYNTHETIC0000VIN1 (synthetic)\\n\""), bike);
         Runtime rt = Runtime.getRuntime();
         ok(rt.maxMemory() <= 100L * 1024 * 1024, "run under -Xmx96m, max " + rt.maxMemory());
+    }
+
+    /** Writes 0x1 rows at {@code speed} km/h every 500 ms for {@code ms}, each after a 1.008 L/h fuel record. */
+    static long drive(TripStore t, long utc, int speed, long ms) {
+        byte[] d = new byte[33];
+        d[0] = 0x0f; d[1] = (byte) 0xa0; d[2] = (byte) speed; d[6] = (byte) 191;
+        long rows = 0;
+        for (long at = 0; at <= ms; at += 500) {
+            t.offer("ecu", at, row(utc + at, 0x23e, Meter.hex(new byte[]{0, 28}), "Fuel flow: 1.01 L/h"));
+            t.offer("ecu", at, row(utc + at, 1, Meter.hex(d), ""));
+            rows += 2;
+        }
+        return rows;
+    }
+
+    // v0.7 8c: interrupted auto trips are replayed through TripStats; under 0.5 km they are deleted.
+    static void autoRecovery() throws Exception {
+        File root = tmp();
+        TripStore longAuto = TripStore.open(root, 9000, false, H, "");
+        longAuto.markAuto();
+        long rl = drive(longAuto, 9000, 36, 60_000);
+        TripStore shortAuto = TripStore.open(root, 9100, false, H, "");
+        shortAuto.markAuto();
+        long rs = drive(shortAuto, 9100, 36, 30_000);
+        TripStore shortManual = TripStore.open(root, 9200, false, H, "");
+        long rm = drive(shortManual, 9200, 36, 30_000);
+        waitSaved(longAuto, rl);
+        waitSaved(shortAuto, rs);
+        waitSaved(shortManual, rm);
+        Thread.sleep(1100);
+        longAuto.crash();
+        shortAuto.crash();
+        shortManual.crash();
+        // Replay of committed rows matches the live formulas.
+        TripStats replayed = TripStore.stats(longAuto.dir());
+        ok(Math.abs(replayed.distanceKm() - 0.6) < 1e-9 && Math.abs(replayed.fuelL() - 1.008 / 60) < 1e-9, "replay " + replayed.distanceKm());
+        TripStore.recover(root);
+        TripStats.Summary s = TripStats.Summary.parse(TripStore.summaryOf(longAuto.dir()));
+        ok(longAuto.dir().isDirectory() && s != null && s.auto && s.startUtc == 9000 && Math.abs(s.km - 0.6) < 1e-9
+                && Math.abs(s.minutes - 1.0) < 1e-9, "interrupted auto trip of 0.6 km kept with summary " + TripStore.summaryOf(longAuto.dir()));
+        ok(TripStore.metadata(longAuto.dir()).contains("\"reason\":\"interrupted\""), "still shown as interrupted");
+        ok(!shortAuto.dir().exists(), "interrupted auto trip of 0.3 km deleted");
+        ok(shortManual.dir().isDirectory() && TripStore.summaryOf(shortManual.dir()) == null && !TripStore.auto(shortManual.dir()),
+                "interrupted manual trip kept untouched");
+        eq(TripStore.list(root), Arrays.asList(shortManual.dir(), longAuto.dir()));
+        // A summary that exists is never rewritten; delete removes the new files.
+        TripStore.summaryOf(longAuto.dir());
+        String before = TripStore.summaryOf(longAuto.dir());
+        TripStore.recover(root);
+        eq(TripStore.summaryOf(longAuto.dir()), before);
+        TripStore.delete(longAuto.dir());
+        ok(!longAuto.dir().exists(), "delete removes summary and auto marker");
+        ok(TripStore.summaryOf(root) == null && !TripStore.auto(root), "no summary outside a trip");
     }
 }

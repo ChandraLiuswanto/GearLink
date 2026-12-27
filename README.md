@@ -93,6 +93,12 @@ Do these while parked with the engine safe to run. Never reproduce a road fault 
 - Reboot. Check that GearLink does not connect before you open it, then connects to the last successful bike when opened. Disconnect, forget the shortcut and confirm the bike is still paired in Android.
 - Check recovery with Bluetooth off, Nearby devices denied, and the remembered bike unpaired. Each case should offer an Android action to restore access or pairing.
 
+## v0.6.1 fuel trim fix
+
+Short trim and Long trim now treat raw `0x80` as 0 %, the value the ECU sends whenever it is not correcting (engine off, warm-up, open loop). Earlier versions subtracted 100 instead of 128, so both trims read about 10.9 % too high and made a healthy engine look lean. The centre comes from recorded rides on one bike and is not yet confirmed against Yamaha's apps. O₂ correction is unchanged and still reads about 25 % with the engine off.
+
+Device check (not yet performed): with the engine off or cold, Short trim shows 0.0 %; on a warm ride it moves a few percent either side of zero.
+
 ## v0.5.1 device checks (not yet performed)
 
 - With GearLink open and no trip, switch the ignition off and on: Ride shows Reconnecting…, then live values return without tapping anything. The screen stays on throughout.

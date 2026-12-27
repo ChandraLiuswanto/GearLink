@@ -108,7 +108,7 @@ class Meter {
         if(id==1 && b.length>=33){
             rpm=word(data,0);if(rpm>15000)rpm=-1;
             fields=String.format(Locale.US,"RPM: %s;Speed: %d km/h;Battery: %.2f V;Throttle: %.1f %%;Intake air: %d °C;Temp channel: %d °C;Load: %.1f %%;Intake pressure: %.1f kPa;Ambient pressure: %.1f kPa;Injection: %.1f ms;Ignition: %d °;TPS: %.2f V;O₂: %.2f V;Idle control: %.1f;O₂ correction: %.1f %%;Short trim: %.1f %%;Long trim: %.1f %%;Fuel status: %d;Mode: %d;FI count: %d;FI code: %04X",
-                rpm<0?"—":String.valueOf(rpm),b[2],b[6]*18.75/256,b[8]*125./256,b[15]-30,b[14]-30,b[27]*100./255,b[16]*127./256,b[18]*127./256,b[3]*.5,b[4]-30,b[7]*5./256,b[11]*5./256,b[5]*.5,(b[22]-50)*100./256,(b[29]-100)*100./256,(b[30]-100)*100./256,b[26],b[20]-128,b[23],word(data,24));
+                rpm<0?"—":String.valueOf(rpm),b[2],b[6]*18.75/256,b[8]*125./256,b[15]-30,b[14]-30,b[27]*100./255,b[16]*127./256,b[18]*127./256,b[3]*.5,b[4]-30,b[7]*5./256,b[11]*5./256,b[5]*.5,(b[22]-50)*100./256,(b[29]-128)*100./256,(b[30]-128)*100./256,b[26],b[20]-128,b[23],word(data,24));
         }else if(id==0x23e && b.length>=2)fields=String.format(Locale.US,"Fuel flow: %.2f L/h",word(data,0)*.036);
         else if(b.length>=4){
             long n=dword(data,0);

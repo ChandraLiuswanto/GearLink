@@ -10,7 +10,8 @@ public class Check {
         long start = System.nanoTime();
         Runnable[] checks = { Check::parser, Check::freshness, Check::scalarInfo,
                 Check::identifiers, Check::researchInfo, Check::latestRecords,
-                Check::rollover, Check::connectionReset, Check::sinkRows, Check::infoSplit };
+                Check::rollover, Check::connectionReset, Check::sinkRows, Check::infoSplit,
+                Check::fuelTrims };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
@@ -21,6 +22,24 @@ public class Check {
         f[5] = (byte) high; f[6] = (byte) low;
         for (int i = 0; i < 39; i++) f[39] -= f[i];
         return f;
+    }
+
+    private static byte[] trimFrame(int shortRaw, int longRaw) {
+        byte[] f = rpmFrame(0, 0);
+        f[34] = (byte) shortRaw; f[35] = (byte) longRaw; f[39] = 0;
+        for (int i = 0; i < 39; i++) f[39] -= f[i];
+        return f;
+    }
+
+    // The ECU reports "no correction" as raw 0x80, seen in every open-loop and engine-off sample.
+    private static void fuelTrims() {
+        Meter m = new Meter();
+        m.feed(trimFrame(0x80, 0x80));
+        assert m.live.get("Short trim").equals("Short trim: 0.0 %") : m.live.get("Short trim");
+        assert m.live.get("Long trim").equals("Long trim: 0.0 %");
+        m.feed(trimFrame(0x86, 0x78));
+        assert m.live.get("Short trim").equals("Short trim: 2.3 %");
+        assert m.live.get("Long trim").equals("Long trim: -3.1 %");
     }
 
     private static void parser() {

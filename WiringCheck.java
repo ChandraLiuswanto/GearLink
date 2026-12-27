@@ -43,7 +43,7 @@ public class WiringCheck {
         check(readme.contains("Reconnecting"), "README mentions Reconnecting");
         check(readme.contains("5 minutes"), "README mentions 5 minutes");
         check(readme.contains("screen stays on"), "README mentions screen stays on");
-        check(readme.contains("Customize") && !readme.contains("Customize dashboard"), "README uses Customize");
+        check(readme.contains("Edit dashboard") && !readme.contains("Customize dashboard"), "README uses Edit dashboard");
 
         // 7. Start is offered whenever a preferred bike exists (#14).
         check(body(main, "boolean canStart()").contains("preferred()"), "canStart uses preferred()");

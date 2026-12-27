@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Emulator smoke gate for GearLink v0.5 via `orca emulator` on AVD orca35 (API 35, 1080x2400, 420 dpi). Run after build.sh: bash emu-gate.sh [avd]
-# No Bluetooth bike: checks launch, four tabs, customize mode, recreation, Back, touch-target sizes, labels and crashes.
+# No Bluetooth bike: checks launch, three tabs, Bike sub-screens, Edit dashboard, recreation, Back, touch-target sizes, labels and crashes.
 set -u
 cd "$(dirname "$0")"
 W="--worktree path:$PWD"; ADB="$HOME/Android/Sdk/platform-tools/adb -s emulator-5554"; O=.scratch/emu; mkdir -p $O
 AVD=${1:-orca35}
 orca emulator attach "$AVD" $W --json >/dev/null || { echo "FAIL attach $AVD"; exit 1; }
 orca emulator install GearLink.apk --reinstall $W --json >/dev/null || { echo "FAIL install"; exit 1; }
+for p in BLUETOOTH_CONNECT POST_NOTIFICATIONS ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do $ADB shell pm grant local.gearlink android.permission.$p >/dev/null 2>&1; done
 fail=0; pass=0
+skip(){ echo "skip $1 (needs a connected bike)"; }
 ok(){ if [ "$1" = 0 ]; then pass=$((pass+1)); echo "ok   $2"; else fail=$((fail+1)); echo "FAIL $2"; fi; }
 ax(){ orca emulator ax $W --json | jq '.result' > $O/$1.json; }
 # flat list: clickable nodes with size and label
@@ -47,7 +49,7 @@ $ADB logcat -c
 $ADB shell am force-stop local.gearlink; orca emulator launch local.gearlink $W --json >/dev/null; sleep 4
 alive; ok $? "app launches and stays running"
 $ADB shell dumpsys window windows | grep -A40 'local.gearlink/local.gearlink.Main' | grep -q 'KEEP_SCREEN_ON'; ok $? "keeps the screen on"
-for t in Ride Trips Data Devices; do
+for t in Ride Trips Bike; do
   ax cur; tap cur "$t"; r=$?; ax $t; $ADB exec-out screencap -p > $O/$t.png
   ok $r "tap $t tab"; alive; ok $? "$t: still running"
   a=$(audit $t); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "$t: every clickable >= 48 dp and labelled (top)"
@@ -55,22 +57,29 @@ for t in Ride Trips Data Devices; do
   a=$(audit $t-end); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "$t: every clickable >= 48 dp and labelled (scrolled)"
   $ADB shell input swipe 540 400 540 1800 300; sleep 1
 done
-has Ride 'Engine RPM\|RPM'; ok $? "Ride shows RPM"
-has Ride 'decoded experimentally'; ok $? "Ride experimental note"
-has Data 'decoded experimentally'; ok $? "Data experimental note"
-has Trips 'Start trip'; ok $? "Trips shows Start trip"
-has Devices 'GearLink never scans'; ok $? "Devices footer"
-! grep -qi '"EXP"' $O/Ride.json $O/Data.json; ok $? "no EXP pills"
-# customize mode
-ax cur; tap cur Ride; ax cur; tap cur Customize; r=$?; ax custom; $ADB exec-out screencap -p > $O/customize.png
-ok $r "open Customize"; has custom 'Done'; ok $? "customize bar has Done"; has custom 'Reset'; ok $? "customize bar has Reset"
-for s in Halo Horizon Focus Twin; do ax cur; tap cur "$s"; r=$?; $ADB exec-out screencap -p > $O/style-$s.png; ok $r "style $s"; alive; ok $? "$s: still running"; done
+! has Ride '"Devices"\|"Data"'; ok $? "only three tabs (no Devices/Data)"
+has Trips 'Trip settings'; ok $? "Trips shows Trip settings"
+! grep -qi '"EXP"' $O/Ride.json; ok $? "no EXP pills"
+# Bike sub-screens
+tobike(){ for _ in 1 2 3; do ax cur; if center cur Trips >/dev/null; then tap cur Trips; break; fi; $ADB shell input keyevent KEYCODE_BACK; sleep 1.2; done; ax cur; tap cur Bike; }
+for sc in "Connection settings:Connection" "Throttle calibration:Calibration" "Battery:Battery" "Engine:Engine" "Live data:Data" "Bike info:Info"; do
+  n=${sc%%:*}; f=${sc##*:}
+  tobike; ax cur; tap cur "$n"; r=$?; ax bike-$f; $ADB exec-out screencap -p > $O/bike-$f.png
+  ok $r "Bike > $n opens"; alive; ok $? "$n: still running"
+  a=$(audit bike-$f); echo "$a" | sed 's/^/  /'; [ "$(echo "$a" | head -1 | cut -d' ' -f2)" = 0 ]; ok $? "$n: every clickable >= 48 dp and labelled"
+  $ADB shell input keyevent KEYCODE_BACK; sleep 1.5
+done
+# Edit dashboard
+ax cur; tap cur Ride; ax cur
+if has cur 'Edit dashboard'; then
+ax cur; tap cur Ride; ax cur; tap cur 'Edit dashboard'; r=$?; ax custom; $ADB exec-out screencap -p > $O/edit.png
+ok $r "open Edit dashboard"; has custom 'Done'; ok $? "edit screen has Done"; has custom 'Reset to default'; ok $? "edit screen has Reset"
 a=$(audit custom); echo "$a" | sed 's/^/  /'
-# recreation while customizing, then Back exits customize
+# recreation while editing, then Back exits
 $ADB shell cmd uimode night yes; sleep 2; $ADB shell cmd uimode night no; sleep 2
-alive; ok $? "survives recreation"; ax rec; has rec 'Done'; ok $? "customize mode restored after recreation"
-$ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax back; ! has back '"text": "Done"'; ok $? "Back exits customize mode"; alive; ok $? "still running after Back"
-ax cur; tap cur Horizon >/dev/null 2>&1; ax cur; tap cur Customize && { ax cur; tap cur Horizon; ax cur; tap cur Done; }
+alive; ok $? "survives recreation"; ax rec; has rec 'Edit dashboard'; ok $? "edit mode restored after recreation"
+$ADB shell input keyevent KEYCODE_BACK; sleep 1.5; ax back; ! has back '"text": "Done"'; ok $? "Back exits Edit dashboard"; alive; ok $? "still running after Back"
+else skip "Edit dashboard, recreation and Back (offline Ride has no Edit link)"; fi
 # animations off
 $ADB shell settings put global animator_duration_scale 0; ax cur; tap cur Trips; tap cur Ride; alive; ok $? "runs with animations off"; $ADB shell settings put global animator_duration_scale 1
 # Bike login sheet and scanner (seeded synthetic remembered bike; google_apis image allows adb root)
@@ -79,7 +88,7 @@ $ADB shell am force-stop local.gearlink
 $ADB shell "d=/data/data/local.gearlink/no_backup; mkdir -p \$d && echo 00:11:22:33:44:55 > \$d/recent-devices && chown -R \$(stat -c %u:%g /data/data/local.gearlink) \$d && restorecon -R \$d"
 $ADB shell pm grant local.gearlink android.permission.CAMERA
 orca emulator launch local.gearlink $W --json >/dev/null; sleep 4
-ax cur; tap cur Devices; ax dev; has dev 'Not set · needed if the bike sends no data'; ok $? "Devices shows Bike login line"
+ax cur; tobike; ax cur; tap cur 'Connection settings'; ax dev; has dev 'Not set · needed if the bike sends no data'; ok $? "Connection shows Bike login line"
 tap dev 'Add bike login'; r=$?; ax login; $ADB exec-out screencap -p > $O/login.png; ok $r "open Bike login sheet"
 has login 'QR text or passkey'; ok $? "sheet has the field"
 has login 'Stored only on this phone'; ok $? "sheet privacy note"

@@ -4,24 +4,23 @@ Experimental Android 12+ telemetry viewer and trip recorder for the Yamaha Gear 
 
 ## Bike login
 
-Newer Y-Connect units stream only after a login. Open Devices → Bike login → Add, then paste the 24-character text from the QR code on the Y-Connect module, a labelled code such as `CCUID:…;PASSKEY:…`, or just the 6-character passkey when the bike's Bluetooth name is `YCCU_…` or `YSCCU_…`; or tap **Scan QR code**. The login is stored only on this phone and sent only to that bike each time it connects; Forget deletes it. If the bike rejects it, GearLink disconnects and asks you to check Bike login. Close Motoron while using GearLink, because the bike may accept only one phone at a time.
+Newer Y-Connect units stream only after a login. Open Bike → Manage connection → Bike login → Add, then paste the 24-character text from the QR code on the Y-Connect module, a labelled code such as `CCUID:…;PASSKEY:…`, or just the 6-character passkey when the bike's Bluetooth name is `YCCU_…` or `YSCCU_…`; or tap **Scan QR code**. The login is stored only on this phone and sent only to that bike each time it connects; Forget deletes it. If the bike rejects it, GearLink disconnects and asks you to check Bike login. Close Motoron while using GearLink, because the bike may accept only one phone at a time.
 
 Test while parked. RPM was observed on one bike; other readings are experimental and may not match your model.
 
 ## Screens
 
-The bottom bar has four tabs.
+The bottom bar has three tabs.
 
-- Ride shows the connection, the main and second gauges and up to eight reading tiles. Values older than two seconds, missing values or a disconnected bike show `—`; a fresh zero shows 0. Gauge ranges are display ranges only, never warnings or limits.
+- Ride shows the speed and RPM dial, pinned readings with sparklines and the offline next step. Values older than two seconds, missing values or a disconnected bike show `—`; a fresh zero shows 0.
 - Trips starts and stops a recording, holds the Phone GPS choice and lists saved trips for review.
-- Data shows every live reading, the 10,000-row live buffer with its CSV export, Bike Info and the received records.
-- Devices lists the current, remembered and other Android-paired devices, with Connect, Disconnect and Forget, and shows when each remembered bike was last connected.
+- Bike holds connection (Connect, Disconnect, Forget), login, Bike Info, Received records, the live readings and CSV export.
 
-Tap Customize on Ride to edit it in place: choose a style (Halo, Horizon, Focus or Twin), tap a gauge or tile to replace it, and add, move or remove tiles. Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records without affecting the recording.
+Tap Edit dashboard on Ride to change the pinned readings and the redline (default 6000 rpm, 3000–8000 in steps of 250). Tap Done or Back to finish. The layout is saved privately on this phone and can be changed while a trip records.
 
 ## Connection
 
-When you open GearLink it connects to the most recent remembered bike that is still paired. If the link drops, or the bike is off when you open GearLink, it retries about 2, 4 and 8 seconds later and then waits for the bike to appear, for example when you switch the ignition back on. Ride and Devices show “Reconnecting…” meanwhile. Tap Disconnect to stop connecting; GearLink then stays disconnected until you tap Connect or reopen it after Android closes it.
+When you open GearLink it connects to the most recent remembered bike that is still paired. If the link drops, or the bike is off when you open GearLink, it retries about 2, 4 and 8 seconds later and then waits for the bike to appear, for example when you switch the ignition back on. Ride and Bike show “Reconnecting…” meanwhile. Tap Disconnect to stop connecting; GearLink then stays disconnected until you tap Connect or reopen it after Android closes it.
 
 Without a recording trip, leaving GearLink disconnects and stops reconnecting, and GearLink never connects while closed. The screen stays on while GearLink is open and visible, without changing brightness; it can turn off normally once you leave GearLink.
 
@@ -39,7 +38,7 @@ A trip ends when you tap Stop, when the bike stays disconnected for 5 minutes, w
 
 Rows are written off the main thread and committed to disk at least once per second. If the writer falls behind or a write fails, recording stops and the trip is marked incomplete rather than silently dropping rows.
 
-The live buffer from v0.3 still works without a trip: open Data to view readings and Bike Info, or stop and export the latest 10,000 rows.
+The live buffer from v0.3 still works without a trip: open Bike → Live data to view readings and Bike Info, or stop and export the latest 10,000 rows.
 
 ## Permissions
 
@@ -83,7 +82,7 @@ Do these while parked with the engine safe to run. Never reproduce a road fault 
 
 - Check the launcher icon under the available icon masks. Launch with Android animations enabled, then disabled: the launch screen stays black behind the mark and the first screen shows live values or `—` without a sweep.
 - Increase Android font size. Check that tab labels and controls are readable, all four tabs open, and the screen scrolls without hiding actions.
-- While parked, connect and switch through Ride, Trips, Data and Devices. Check that live records still arrive, a fresh zero stays visible, and stale or disconnected Ride readings show `—`.
+- While parked, connect and switch through Ride, Trips and Bike. Check that live records still arrive, a fresh zero stays visible, and stale or disconnected Ride readings show `—`.
 - Start a trip with GPS off from a disconnected state, then another while already connected. Lock the screen for at least two minutes, switch to other apps, rotate the screen and return. Saved rows should keep increasing.
 - Stop from the notification. Start again and stop from Trips. Deny notifications once and check that Trips explains how to stop.
 - Turn GPS on, allow precise location, and check that fixes appear. Repeat with approximate only and with location denied: ECU recording must continue and the GPS label must say what happened. Turn device location off mid-trip and back on.
@@ -102,7 +101,7 @@ Device check (not yet performed): with the engine off or cold, Short trim shows 
 ## v0.5.1 device checks (not yet performed)
 
 - With GearLink open and no trip, switch the ignition off and on: Ride shows Reconnecting…, then live values return without tapping anything. The screen stays on throughout.
-- Walk out of Bluetooth range with the phone and come back: GearLink reconnects by itself, and Devices shows the last connected time.
+- Walk out of Bluetooth range with the phone and come back: GearLink reconnects by itself, and Bike shows the last connected time.
 - Tap Disconnect, then switch the ignition off and on: GearLink stays disconnected until you tap Connect.
 - Leave GearLink without a trip: the bike disconnects and the screen can turn off normally.
 
@@ -110,8 +109,15 @@ Device check (not yet performed): with the engine off or cold, Short trim shows 
 
 - Open each tab at 1080×2400, at the default and at the largest Android font size; nothing is clipped and every action stays reachable.
 - With TalkBack on, check that gauges, tiles and trip charts read their label, value and unit.
-- Customize the dashboard while a trip records; the recording continues and the layout is kept after restarting the app.
+- Edit the dashboard while a trip records; the recording continues and the layout is kept after restarting the app.
 - Back from trip review returns to the trip list; Back in customize mode leaves customize mode before leaving the app.
 - With Remove animations on, nothing moves and the recording dot does not blink.
 
 Protocol reference: [OpenYConnect v0.11](https://github.com/maxcodl/OpenYConnect/tree/v0.11). GearLink is independent of Yamaha.
+
+## v0.7 device checks (not yet performed)
+
+- Throttle calibration on the bike: calibrate closed and open throttle; Throttle text changes, raw TPS volts stay unchanged.
+- Auto trip ride: with auto trips on, riding starts a trip and stopping ends it.
+- Regulator and FI banners appear on Ride when the bike reports a fault and clear when it recovers.
+- Redline: set it in Edit dashboard and confirm the dial marks it.

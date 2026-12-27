@@ -28,6 +28,24 @@ public class RideAuditCheck {
         assert ride.contains("Session.NEEDS_LOGIN") && ride.contains("\"Add login\"") : "Ride login banner";
         n++;
 
+        // 4. v0.7 Ride: the dial, sparklines, state text, alerts, offline next step and Edit dashboard.
+        for (String want : new String[]{"new Gauge.Dial(", "new Gauge.Spark(", "RideModel.state(", "s.alerts.active()",
+                "RideModel.alertColor(", "Dashboard.next(", "\"Manage bike\"", "\"Edit dashboard\"", "RideModel.tripLabel(",
+                "RideModel.gpsLabel(", "host.canStart()", "DashConfig.REDLINE_STEP", "BikeTab.Screen.CONNECTION",
+                "\"Move \" + label + \" up\"", "\"Remove \" + label"}) {
+            assert ride.contains(want) : "Ride lacks " + want;
+        }
+        assert !ride.contains("Customize") && !ride.contains("DashConfig.Style") : "Ride keeps v0.6 customize styles";
+        n++;
+
+        // 5. The sparkline is decorative; the dial announces speed and RPM; no animators in the gauges.
+        String gauge = read("Gauge.java");
+        int spark = gauge.indexOf("class Spark");
+        assert spark > 0 && gauge.indexOf("IMPORTANT_FOR_ACCESSIBILITY_NO", spark) > spark : "Spark announced";
+        assert gauge.contains("RideModel.dialDescription(") && gauge.contains("RideModel.segmentColor(") : "Dial";
+        assert !gauge.contains("Animator") : "Gauge animates";
+        n++;
+
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", n, (System.nanoTime() - start) / 1e9);
     }
 

@@ -1,26 +1,21 @@
 package local.gearlink;
 
 import android.app.Dialog;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.InsetDrawable;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 
-/** Ride tab: live dashboard, plus in-place Edit dashboard mode. */
+/** Ride tab: speed and RPM dial, pinned readings with sparklines, offline card, and the Edit dashboard screen. */
 final class RideTab {
     /** Fixed by v0.7 Task 1; Main implements it. */
     interface Host {
@@ -47,6 +42,7 @@ final class RideTab {
     }
 
     static final String NOTE = "Readings other than RPM are decoded experimentally and may be inaccurate.";
+    static final int SPARK_POINTS = 60;
 
     private final Host host;
     private Dialog picker;
@@ -54,6 +50,8 @@ final class RideTab {
     private boolean editing;
     private String shape;
     private final RideModel.NameCache names = new RideModel.NameCache();
+    /** 60 s histories for pinned tiles; kept across rerenders. */
+    private final Map<String, RideModel.Ring> sparks = new HashMap<>();
 
     RideTab(Host host) {
         this.host = host;
@@ -67,25 +65,41 @@ final class RideTab {
         host.rerender();
     }
 
+    /** Back leaves Edit dashboard first. */
     boolean back() {
         if (!editing) return false;
         editing(false);
         return true;
     }
 
+    void dismiss() { if (picker != null && picker.isShowing()) picker.dismiss(); picker = null; }
+
     // ---- live state ----
 
     private String reading(String key) {
         Session s = host.session();
-        if (s == null) return "—";
+        if (s == null) return Derived.MISSING;
         String r = s.reading(key);
-        return r == null ? "—" : r;
+        return r == null ? Derived.MISSING : r;
     }
 
-    private String status() {
+    /** Decoder reading, or the derived value for derived tile keys. */
+    private String tileReading(String key) {
         Session s = host.session();
-        if (s == null) return UiState.status(false, false, false);
-        return UiState.status(s.linked(), s.subscribed(), !reading("RPM").equals("—"), s.reconnecting(), s.loggingIn());
+        if (s == null) return Derived.MISSING;
+        String d = RideModel.derived(key, this::reading, s.window(), s.stats());
+        return d != null ? d : reading(key);
+    }
+
+    private String state() {
+        Session s = host.session();
+        if (s == null) return "Offline";
+        return RideModel.state(s.linked(), s.subscribed(), s.reconnecting(), s.busy(), s.autoTrip());
+    }
+
+    private boolean stale() {
+        Session s = host.session();
+        return s != null && s.subscribed() && !s.reconnecting() && !s.loggingIn() && reading("RPM").equals(Derived.MISSING);
     }
 
     /** Bike name through the cache, so value refreshes make no binder call for an unchanged key. */
@@ -109,14 +123,20 @@ final class RideTab {
         return s != null && !s.recent.keys().isEmpty();
     }
 
+    private String alertsKey() {
+        Session s = host.session();
+        StringBuilder b = new StringBuilder();
+        if (s != null) for (Alerts.State a : s.alerts.active()) b.append(a.message).append(';');
+        return b.toString();
+    }
+
     /** Everything that changes the page structure rather than a value; a change triggers a rerender. */
     private String shape() {
         Session s = host.session();
         if (s == null) return "none";
-        boolean stale = s.subscribed() && reading("RPM").equals("—");
-        return editing + "|" + status() + "|" + s.busy() + "|" + stale + "|" + host.access() + "|"
+        return editing + "|" + state() + "|" + s.busy() + "|" + s.arming() + "|" + stale() + "|" + host.access() + "|"
                 + hasSaved() + "|" + bikeName() + "|" + s.loggingIn() + "|" + s.needsLogin() + "|" + host.canStart()
-                + "|" + host.gpsChoice() + "|" + host.notice();
+                + "|" + host.gpsChoice() + "|" + host.notice() + "|" + alertsKey();
     }
 
     void refresh() {
@@ -125,7 +145,21 @@ final class RideTab {
             host.rerender();
             return;
         }
+        sample();
         for (Runnable r : updaters) r.run();
+    }
+
+    /** One sparkline point a second for each pinned tile. */
+    private void sample() {
+        if (editing) return;
+        long now = SystemClock.elapsedRealtime();
+        for (String key : host.dash().pinned()) ring(key).sample(now, RideModel.number(tileReading(key)));
+    }
+
+    private RideModel.Ring ring(String key) {
+        RideModel.Ring r = sparks.get(key);
+        if (r == null) sparks.put(key, r = new RideModel.Ring(SPARK_POINTS));
+        return r;
     }
 
     // ---- render ----
@@ -141,30 +175,28 @@ final class RideTab {
             shape = null;
             return;
         }
-        DashConfig c = host.dash();
         if (editing) {
-            editBar(page);
-            styles(page, c);
-            TextView hint = ui.text(page, "Tap any outlined part to change it.", 13, Palette.MUTED);
-            hint.setPadding(0, 0, 0, ui.dp(8));
-        } else {
-            deviceBar(page);
-            if (s.busy()) recordingBar(page);
-            if (s.subscribed() && !s.reconnecting() && !s.loggingIn() && reading("RPM").equals("—"))
-                ui.banner(page, "No data from the bike for 2 seconds. Readings show — until packets return.", null, null);
-            if (s.needsLogin()) ui.banner(page, Session.NEEDS_LOGIN, "Add login", () -> host.openBike(BikeTab.Screen.CONNECTION));
+            editScreen(page, bar);
+            shape = shape();
+            return;
+        }
+        String st = state();
+        topRow(page, st);
+        alerts(page, s);
+        if (s.needsLogin()) ui.banner(page, Session.NEEDS_LOGIN, "Add login", () -> host.openBike(BikeTab.Screen.CONNECTION));
+        if (RideModel.live(st)) {
+            if (stale()) ui.banner(page, "No data from the bike for 2 seconds. Readings show — until packets return.", null, null);
             Dashboard.Access a = host.access();
             if (a != null && a != Dashboard.Access.READY) ui.banner(page, recoveryText(a), a.action, () -> host.recover(a));
-            customizeButton(page);
+            notice(page);
+            dial(page);
+            readings(page, host.dash());
+        } else {
+            notice(page);
+            offline(page, st);
         }
-        gauges(page, c);
-        tiles(page, c);
-        TextView note = ui.text(page, NOTE, 13, Palette.MUTED);
-        note.setPadding(0, ui.dp(4), 0, ui.dp(12));
-        if (!editing) {
-            action(page, s);
-            tripBar(bar, s);
-        }
+        if (s.linked() || s.reconnecting() || s.busy()) tripBar(bar, s);
+        sample();
         shape = shape();
         for (Runnable r : updaters) r.run();
     }
@@ -190,605 +222,420 @@ final class RideTab {
         return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
-    private static int statusColor(String status) {
-        if ("Live".equals(status)) return Palette.ACCENT;
-        if (status.startsWith("No data") || status.startsWith("Reconnecting")
-                || status.startsWith("Logging in")) return Palette.GOLD;
-        return Palette.MUTED;
+    private void notice(LinearLayout page) {
+        String notice = host.notice();
+        if (notice == null) return;
+        TextView t = host.ui().text(page, notice, 14, Palette.GOLD);
+        t.setPadding(0, 0, 0, host.ui().dp(Components.GAP_DP));
     }
 
-    private void deviceBar(LinearLayout page) {
+    // ---- top row ----
+
+    private void topRow(LinearLayout page, String st) {
         Components ui = host.ui();
-        LinearLayout bar = ui.row();
-        bar.setBackground(ui.shape(Palette.SURFACE, 16, Palette.LINE));
-        bar.setPadding(ui.dp(14), ui.dp(8), ui.dp(8), ui.dp(8));
+        LinearLayout row = ui.row();
+        LinearLayout chip = ui.row();
+        chip.setBackground(ui.shape(Palette.SURFACE, 999, 0));
+        chip.setPadding(ui.dp(14), ui.dp(8), ui.dp(10), ui.dp(8));
+        View bt = new View(ui.activity());
+        bt.setBackground(ui.icon(Components.ICON_DEVICES, RideModel.live(st) ? Palette.ACCENT : Palette.TEXT));
+        bt.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18));
+        blp.rightMargin = ui.dp(8);
+        chip.addView(bt, blp);
         String name = bikeName();
-        String label = name == null ? "No bike" : name;
+        String label = name == null ? "Add bike" : name;
         TextView t = ui.text(null, label, 16, Palette.TEXT);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        bar.addView(t, weight());
-        String st = status();
-        TextView chip = ui.chip(null, st, statusColor(st), false);
-        bar.addView(chip, wrap());
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        chip.addView(t, wrap());
         View chev = new View(ui.activity());
         chev.setBackground(ui.icon(Components.ICON_CHEVRON, Palette.MUTED));
         chev.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
         clp.leftMargin = ui.dp(6);
-        bar.addView(chev, clp);
-        ui.tap(bar, label + ", " + st + ". Open Bike", () -> host.open(UiState.Tab.BIKE));
+        chip.addView(chev, clp);
+        ui.tap(chip, label + ", " + st + ". Manage connection", () -> host.openBike(BikeTab.Screen.CONNECTION));
+        LinearLayout.LayoutParams chlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        chlp.rightMargin = ui.dp(Components.GAP_DP);
+        LinearLayout holder = ui.row();
+        holder.addView(chip, wrap());
+        row.addView(holder, chlp);
+        int color = RideModel.stateColor(st);
+        TextView dot = ui.text(null, st, 14, color);
+        dot.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        d.setColor(color);
+        d.setSize(ui.dp(8), ui.dp(8));
+        dot.setCompoundDrawablesRelativeWithIntrinsicBounds(d, null, null, null);
+        dot.setCompoundDrawablePadding(ui.dp(8));
+        dot.setGravity(Gravity.CENTER_VERTICAL);
+        dot.setContentDescription("Status " + st);
+        row.addView(dot, wrap());
         LinearLayout.LayoutParams lp = full();
         lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
-        page.addView(bar, lp);
+        page.addView(row, lp);
     }
 
-    private void recordingBar(LinearLayout page) {
+    // ---- banners ----
+
+    /** Regulator alerts in gold, FI codes in coral; the wording comes from {@link Alerts}. */
+    private void alerts(LinearLayout page, Session s) {
         Components ui = host.ui();
-        LinearLayout bar = ui.row();
-        bar.setBackground(ui.shape(Palette.SURFACE, 16, Components.alpha(Palette.CORAL, 0x66)));
-        bar.setPadding(ui.dp(10), ui.dp(8), ui.dp(14), ui.dp(8));
-        TextView chip = ui.chip(null, "Recording trip", Palette.CORAL, true);
-        bar.addView(chip, wrap());
-        bar.addView(new View(ui.activity()), weight());
-        TextView time = ui.number(null, "", 15, Palette.TEXT);
-        bar.addView(time, wrap());
-        ui.tap(bar, "Recording trip. Open Trips", () -> host.open(UiState.Tab.TRIPS));
-        updaters.add(() -> {
-            Session s = host.session();
-            String clock = UiState.clock(s == null ? 0 : s.duration());
-            if (RideModel.changed(time.getText(), clock)) time.setText(clock);
-            bar.setContentDescription("Recording trip, " + clock + ". Open Trips");
-        });
-        LinearLayout.LayoutParams lp = full();
-        lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
-        page.addView(bar, lp);
-    }
-
-    private void customizeButton(LinearLayout page) {
-        Components ui = host.ui();
-        LinearLayout r = ui.row();
-        r.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView b = ui.text(null, "Customize", 14, Palette.ACCENT);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        Drawable pen = ui.icon(Components.ICON_EDIT, Palette.ACCENT);
-        pen.setBounds(0, 0, ui.dp(18), ui.dp(18));
-        b.setCompoundDrawablesRelative(pen, null, null, null);
-        b.setCompoundDrawablePadding(ui.dp(6));
-        b.setGravity(Gravity.CENTER_VERTICAL);
-        b.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        ui.tap(b, "Customize dashboard", () -> editing(true));
-        r.addView(b, wrap());
-        page.addView(r, full());
-    }
-
-    private void editBar(LinearLayout page) {
-        Components ui = host.ui();
-        LinearLayout bar = ui.row();
-        bar.setBackground(ui.shape(Palette.ACCENT_DIM, 16, Components.alpha(Palette.ACCENT, 0x66)));
-        bar.setPadding(ui.dp(14), ui.dp(6), ui.dp(8), ui.dp(6));
-        TextView t = ui.text(null, "Customize dashboard", 16, Palette.TEXT);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setAccessibilityHeading(true);
-        bar.addView(t, weight());
-        Button reset = ui.button(null, "Reset", Components.Kind.NEUTRAL, () -> {
-            host.dash(DashConfig.defaults());
-            ui.toast("Dashboard reset to default");
-            host.rerender();
-        });
-        LinearLayout.LayoutParams rlp = wrap();
-        rlp.rightMargin = ui.dp(Components.GAP_DP);
-        bar.addView(reset, rlp);
-        Button done = ui.button(null, "Done", Components.Kind.PRIMARY, () -> editing(false));
-        bar.addView(done, wrap());
-        LinearLayout.LayoutParams lp = full();
-        lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
-        page.addView(bar, lp);
-    }
-
-    private void styles(LinearLayout page, DashConfig c) {
-        Components ui = host.ui();
-        ui.caption(page, "Style");
-        LinearLayout r = ui.row();
-        r.setPadding(0, ui.dp(8), 0, ui.dp(8));
-        DashConfig.Style[] all = DashConfig.Style.values();
-        for (int i = 0; i < all.length; i++) {
-            DashConfig.Style st = all[i];
-            boolean sel = st == c.style;
-            int color = sel ? Palette.ACCENT : Palette.MUTED;
-            LinearLayout item = ui.column();
-            item.setGravity(Gravity.CENTER);
-            item.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
-            item.setBackground(ui.shape(sel ? Palette.ACCENT_DIM : Palette.SURFACE, 14, sel ? Palette.ACCENT : Palette.LINE));
-            Thumb th = new Thumb(ui, st, color);
-            th.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            item.addView(th, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(28)));
-            TextView t = ui.text(null, st.label, 13, sel ? Palette.TEXT : Palette.MUTED);
-            t.setGravity(Gravity.CENTER);
-            t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LinearLayout.LayoutParams tlp = wrap();
-            tlp.topMargin = ui.dp(4);
-            item.addView(t, tlp);
-            item.setSelected(sel);
-            ui.tap(item, st.label + " style" + (sel ? ", selected" : ""), () -> {
-                host.dash(host.dash().style(st));
-                host.rerender();
-            });
-            LinearLayout.LayoutParams lp = weight();
-            if (i > 0) lp.leftMargin = ui.dp(Components.GAP_DP);
-            r.addView(item, lp);
-        }
-        page.addView(r, full());
-    }
-
-    // ---- gauges ----
-
-    private static String unitLabel(DashConfig.Reading r) {
-        return r.unit.isEmpty() ? r.label : r.label + " · " + r.unit;
-    }
-
-    private double fraction(DashConfig.Reading r) {
-        return UiState.fraction(UiState.number(reading(r.key)), r.min, r.max);
-    }
-
-    private void bindGauge(Gauge g, DashConfig.Reading r) {
-        updaters.add(() -> g.set(fraction(r), UiState.value(r.key, reading(r.key)), unitLabel(r)));
-    }
-
-    private TextView bindValue(TextView t, String key) {
-        updaters.add(() -> {
-            String next = UiState.value(key, reading(key));
-            if (RideModel.changed(t.getText(), next)) t.setText(next);
-        });
-        return t;
-    }
-
-    private void gauges(LinearLayout page, DashConfig c) {
-        DashConfig.Reading m = DashConfig.gauge(c.main), sec = DashConfig.gauge(c.second);
-        if (m == null) m = DashConfig.gauge("RPM");
-        if (sec == null) sec = DashConfig.gauge("Speed");
-        Components ui = host.ui();
-        if (c.style == DashConfig.Style.TWIN) {
-            LinearLayout r = ui.row();
-            r.setGravity(Gravity.TOP);
-            LinearLayout left = ui.column(), right = ui.column();
-            ring(left, m);
-            ring(right, sec);
-            if (editing) {
-                LinearLayout.LayoutParams l1 = weight();
-                l1.rightMargin = ui.dp(6);
-                r.addView(outlined(left, c, false, m), l1);
-                LinearLayout.LayoutParams l2 = weight();
-                l2.leftMargin = ui.dp(6);
-                r.addView(outlined(right, c, true, sec), l2);
-                LinearLayout.LayoutParams lp = full();
-                lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
-                page.addView(r, lp);
-            } else {
-                LinearLayout card = ui.card(page, true);
-                r.addView(left, weight());
-                r.addView(right, weight());
-                card.addView(r, full());
-            }
-            return;
-        }
-        LinearLayout mainPart = ui.column();
-        switch (c.style) {
-            case HALO: {
-                LinearLayout card = ui.card(mainPart, true);
-                Gauge g = new Gauge(ui, Gauge.HALO);
-                card.addView(g, full());
-                bindGauge(g, m);
-                break;
-            }
-            case FOCUS: {
-                mainPart.setPadding(0, ui.dp(16), 0, ui.dp(8));
-                ui.caption(mainPart, unitLabel(m));
-                TextView big = ui.number(mainPart, "—", 96, Palette.TEXT);
-                big.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-                big.setIncludeFontPadding(false);
-                bindValue(big, m.key);
-                Gauge g = new Gauge(ui, Gauge.LINE);
-                g.ticks(RideModel.ticks(m));
-                mainPart.addView(g, full());
-                bindGauge(g, m);
-                break;
-            }
-            default: horizon(mainPart, m, sec); break;
-        }
-        LinearLayout secPart = null;
-        if (c.style != DashConfig.Style.HORIZON || editing) {
-            secPart = ui.column();
-            secondCard(secPart, sec);
-        }
-        if (editing) {
+        for (Alerts.State a : s.alerts.active()) {
+            int color = RideModel.alertColor(a.kind);
+            boolean fi = a.kind == Alerts.Kind.FI_CODE;
+            LinearLayout b = ui.row();
+            b.setBackground(ui.shape(Components.alpha(color, 0x1a), 14, Components.alpha(color, 0x80)));
+            b.setPadding(ui.dp(12), ui.dp(10), ui.dp(10), ui.dp(10));
+            View iv = new View(ui.activity());
+            iv.setBackground(ui.icon(Components.ICON_WARN, color));
+            iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22));
+            ilp.rightMargin = ui.dp(10);
+            b.addView(iv, ilp);
+            TextView m = ui.text(null, a.message, 15, color);
+            m.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            b.addView(m, weight());
+            View chev = new View(ui.activity());
+            chev.setBackground(ui.icon(Components.ICON_CHEVRON, color));
+            chev.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            b.addView(chev, new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
+            ui.tap(b, a.message + ". Open " + (fi ? "Engine" : "Battery"),
+                    () -> host.openBike(fi ? BikeTab.Screen.ENGINE : BikeTab.Screen.BATTERY));
             LinearLayout.LayoutParams lp = full();
-            lp.topMargin = ui.dp(6);
-            lp.bottomMargin = ui.dp(Components.GAP_DP + 8);
-            page.addView(outlined(mainPart, c, false, m), lp);
-            LinearLayout.LayoutParams lp2 = full();
-            lp2.topMargin = ui.dp(6);
-            lp2.bottomMargin = ui.dp(Components.GAP_DP + 8);
-            page.addView(outlined(secPart, c, true, sec), lp2);
-        } else {
-            page.addView(mainPart, full());
-            if (secPart != null) page.addView(secPart, full());
+            lp.bottomMargin = ui.dp(Components.GAP_DP + 4);
+            page.addView(b, lp);
         }
     }
 
-    private void ring(LinearLayout parent, DashConfig.Reading r) {
-        Gauge g = new Gauge(host.ui(), Gauge.RING);
-        parent.addView(g, full());
-        bindGauge(g, r);
+    // ---- dial ----
+
+    private void dial(LinearLayout page) {
+        Components ui = host.ui();
+        Gauge.Dial dial = new Gauge.Dial(ui);
+        LinearLayout.LayoutParams lp = full();
+        lp.bottomMargin = ui.dp(Components.GAP_DP * 2);
+        page.addView(dial, lp);
+        updaters.add(() -> {
+            String rpm = reading("RPM");
+            double n = RideModel.number(rpm);
+            dial.set(UiState.value("Speed", reading("Speed")), UiState.value("RPM", rpm),
+                    Double.isNaN(n) ? -1 : (int) Math.round(n), host.dash().redline);
+        });
     }
 
-    private void horizon(LinearLayout parent, DashConfig.Reading m, DashConfig.Reading sec) {
+    // ---- readings ----
+
+    private void readings(LinearLayout page, DashConfig c) {
         Components ui = host.ui();
-        LinearLayout card = ui.card(parent, true);
-        ui.caption(card, RideModel.scaleLabel(m));
-        Gauge g = new Gauge(ui, Gauge.BAR);
-        g.ticks(RideModel.ticks(m));
-        LinearLayout.LayoutParams glp = full();
-        glp.topMargin = ui.dp(10);
-        card.addView(g, glp);
-        bindGauge(g, m);
-        LinearLayout r = ui.row();
-        r.setGravity(Gravity.BOTTOM);
-        LinearLayout left = ui.column();
-        TextView big = ui.number(left, "—", 60, Palette.TEXT);
-        big.setIncludeFontPadding(false);
-        bindValue(big, m.key);
-        ui.caption(left, unitLabel(m));
-        r.addView(left, weight());
-        if (!editing) {
-            LinearLayout right = ui.column();
-            right.setGravity(Gravity.END);
-            TextView two = ui.number(right, "—", 40, Palette.TEXT);
-            two.setGravity(Gravity.END);
-            two.setIncludeFontPadding(false);
-            bindValue(two, sec.key);
-            TextView cap = ui.caption(right, unitLabel(sec));
-            cap.setGravity(Gravity.END);
-            r.addView(right, weight());
-        }
-        LinearLayout.LayoutParams rlp = full();
-        rlp.topMargin = ui.dp(10);
-        card.addView(r, rlp);
-    }
+        LinearLayout head = ui.row();
+        TextView h = ui.text(null, "Live readings", 18, Palette.TEXT);
+        h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        h.setAccessibilityHeading(true);
+        head.addView(h, weight());
+        TextView edit = ui.text(null, "Edit", 16, Palette.ACCENT);
+        edit.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        Drawable tune = ui.icon(Components.ICON_TUNE, Palette.ACCENT);
+        tune.setBounds(0, 0, ui.dp(20), ui.dp(20));
+        edit.setCompoundDrawablesRelative(tune, null, null, null);
+        edit.setCompoundDrawablePadding(ui.dp(8));
+        edit.setGravity(Gravity.CENTER_VERTICAL);
+        edit.setPadding(ui.dp(8), 0, ui.dp(4), 0);
+        ui.tap(edit, "Edit dashboard", () -> editing(true));
+        head.addView(edit, wrap());
+        LinearLayout.LayoutParams hlp = full();
+        hlp.bottomMargin = ui.dp(Components.GAP_DP);
+        page.addView(head, hlp);
 
-    private void secondCard(LinearLayout parent, DashConfig.Reading r) {
-        Components ui = host.ui();
-        LinearLayout card = ui.card(parent, false);
-        ui.caption(card, r.label);
-        LinearLayout v = ui.row();
-        v.setGravity(Gravity.BOTTOM);
-        TextView n = ui.number(null, "—", 36, Palette.TEXT);
-        bindValue(n, r.key);
-        v.addView(n, wrap());
-        if (!r.unit.isEmpty()) {
-            TextView u = ui.text(null, " " + r.unit, 15, Palette.MUTED);
-            v.addView(u, wrap());
-        }
-        card.addView(v, full());
-    }
-
-    // ---- customize outlines ----
-
-    private GradientDrawable dashed(int color) {
-        Components ui = host.ui();
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(0);
-        g.setCornerRadius(ui.dp(Components.CARD_RADIUS_DP + 2));
-        g.setStroke(ui.dp(1), color, ui.dp(6), ui.dp(4));
-        return g;
-    }
-
-    private View outlined(LinearLayout content, DashConfig c, boolean second, DashConfig.Reading r) {
-        Components ui = host.ui();
-        String slot = RideModel.slot(c.style, second);
-        LinearLayout box = ui.column();
-        box.setBackground(dashed(Components.alpha(Palette.ACCENT, 0xBF)));
-        box.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), 0);
-        TextView tag = ui.text(null, slot + " · " + r.label + " ▾", 13, Palette.ACCENT);
-        tag.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tag.setBackground(ui.shape(Palette.ACCENT_DIM, 999, Components.alpha(Palette.ACCENT, 0x66)));
-        tag.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
-        tag.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams tlp = wrap();
-        tlp.bottomMargin = ui.dp(6);
-        box.addView(tag, tlp);
-        box.addView(content, full());
-        ui.tap(box, RideModel.description(slot, r.label), () -> gaugePicker(slot, second));
-        return box;
-    }
-
-    // ---- tiles ----
-
-    private void tiles(LinearLayout page, DashConfig c) {
-        Components ui = host.ui();
-        if (c.tiles.isEmpty() && !editing) return;
-        TextView head = ui.caption(page, "Readings");
-        head.setPadding(0, ui.dp(4), 0, ui.dp(8));
-        List<View> cells = new ArrayList<>();
-        for (int i = 0; i < c.tiles.size(); i++) {
-            DashConfig.Reading r = DashConfig.tile(c.tiles.get(i));
-            if (r != null) cells.add(tile(r, i));
-        }
-        if (editing && !c.full()) cells.add(addTile());
-        int gap = ui.dp(editing ? 14 : 10);
-        for (int i = 0; i < cells.size(); i += 2) {
+        List<String> pinned = c.pinned();
+        int gap = ui.dp(10);
+        for (int i = 0; i < pinned.size(); i += 2) {
             LinearLayout r = ui.row();
             r.setGravity(Gravity.TOP);
             r.setBaselineAligned(false);
             LinearLayout.LayoutParams a = weight();
             a.rightMargin = gap / 2;
-            r.addView(cells.get(i), a);
+            r.addView(pinnedTile(pinned.get(i)), a);
             LinearLayout.LayoutParams b = weight();
             b.leftMargin = gap / 2;
-            r.addView(i + 1 < cells.size() ? cells.get(i + 1) : new View(ui.activity()), b);
+            r.addView(i + 1 < pinned.size() ? pinnedTile(pinned.get(i + 1)) : new View(ui.activity()), b);
             LinearLayout.LayoutParams lp = full();
             lp.bottomMargin = gap;
             page.addView(r, lp);
         }
+        if (c.tiles.size() > pinned.size()) {
+            LinearLayout group = ui.group(page, "More readings");
+            for (String key : c.tiles.subList(pinned.size(), c.tiles.size())) listRow(group, key);
+        }
     }
 
-    private View tile(DashConfig.Reading r, int index) {
+    private View pinnedTile(String key) {
         Components ui = host.ui();
+        DashConfig.Reading r = DashConfig.tile(key);
+        String label = r == null ? key : r.label, unit = r == null ? "" : r.unit;
         LinearLayout card = ui.column();
-        card.setBackground(ui.shape(Palette.SURFACE, Components.CARD_RADIUS_DP, Palette.LINE));
-        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        ui.caption(card, r.label);
+        card.setBackground(ui.shape(Palette.SURFACE, Components.CARD_RADIUS_DP, 0));
+        card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(10));
+        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        card.setFocusable(true);
+        TextView cap = ui.caption(card, label);
+        cap.setSingleLine(true);
+        cap.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        cap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout v = ui.row();
         v.setGravity(Gravity.BOTTOM);
-        TextView n = ui.number(null, "—", 22, Palette.TEXT);
-        bindValue(n, r.key);
+        TextView n = ui.number(null, Derived.MISSING, 28, Palette.TEXT);
+        n.setSingleLine(true);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        n.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         v.addView(n, wrap());
-        if (!r.unit.isEmpty()) v.addView(ui.text(null, " " + r.unit, 13, Palette.MUTED), wrap());
-        card.addView(v, full());
-        if ("Throttle".equals(r.key)) {
-            Gauge bar = new Gauge(ui, Gauge.LINE);
-            LinearLayout.LayoutParams blp = full();
-            blp.topMargin = ui.dp(4);
-            card.addView(bar, blp);
-            updaters.add(() -> bar.set(UiState.fraction(UiState.number(reading(r.key)), 0, 100),
-                    UiState.value(r.key, reading(r.key)) + " " + r.unit, r.label));
+        if (!unit.isEmpty()) {
+            TextView u = ui.text(null, " " + unit, 14, Palette.MUTED);
+            u.setSingleLine(true);
+            u.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            v.addView(u, wrap());
         }
-        if (!editing) return card;
-
-        FrameLayout box = new FrameLayout(ui.activity());
-        box.setBackground(dashed(Components.alpha(Palette.ACCENT, 0xBF)));
-        int p = ui.dp(3);
-        box.setPadding(p, p, p, p);
-        box.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        ui.tap(card, RideModel.description("Tile", r.label), () -> tilePicker(index));
-        TextView x = new TextView(ui.activity());
-        x.setText("×");
-        x.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
-        x.setTextColor(Palette.CORAL);
-        x.setGravity(Gravity.CENTER);
-        GradientDrawable dot = new GradientDrawable();
-        dot.setShape(GradientDrawable.OVAL);
-        dot.setColor(Palette.SURFACE_2);
-        dot.setStroke(ui.dp(1), Components.alpha(Palette.CORAL, 0x80));
-        x.setBackground(new InsetDrawable(dot, ui.dp(2))); // 44 dp visual in a 48 dp hit area
-        ui.tap(x, "Remove " + r.label, () -> {
-            host.dash(host.dash().remove(index));
-            host.rerender();
+        LinearLayout.LayoutParams vlp = full();
+        vlp.topMargin = ui.dp(4);
+        card.addView(v, vlp);
+        Gauge.Spark spark = new Gauge.Spark(ui, Palette.ACCENT);
+        spark.set(ring(key));
+        LinearLayout.LayoutParams slp = full();
+        slp.topMargin = ui.dp(6);
+        card.addView(spark, slp);
+        updaters.add(() -> {
+            String value = RideModel.value(tileReading(key), unit);
+            if (RideModel.changed(n.getText(), value)) n.setText(value);
+            card.setContentDescription(RideModel.tileDescription(label, value, unit));
+            spark.invalidate();
         });
-        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(ui.dp(Components.TOUCH_DP), ui.dp(Components.TOUCH_DP),
-                Gravity.TOP | Gravity.END);
-        box.addView(x, xlp);
-        return box;
+        return card;
     }
 
-    private View addTile() {
+    private void listRow(LinearLayout group, String key) {
         Components ui = host.ui();
-        TextView t = ui.text(null, "+ Add reading", 15, Palette.ACCENT);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(dashed(Palette.LINE));
-        t.setMinHeight(ui.dp(76));
-        ui.tap(t, "Add reading", () -> tilePicker(-1));
-        return t;
+        DashConfig.Reading r = DashConfig.tile(key);
+        String label = r == null ? key : r.label, unit = r == null ? "" : r.unit;
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(Components.TOUCH_DP + 4));
+        row.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        row.setFocusable(true);
+        TextView t = ui.text(null, label, 16, Palette.TEXT);
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(t, weight());
+        TextView v = ui.number(null, Derived.MISSING, 16, Palette.TEXT);
+        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(v, wrap());
+        updaters.add(() -> {
+            String value = RideModel.value(tileReading(key), unit);
+            String shown = Derived.MISSING.equals(value) || unit.isEmpty() ? value : value + " " + unit;
+            if (RideModel.changed(v.getText(), shown)) v.setText(shown);
+            row.setContentDescription(RideModel.tileDescription(label, value, unit));
+        });
+        group.addView(row, full());
     }
 
-    // ---- pickers ----
+    // ---- offline card ----
 
-    private interface Choice { DashConfig apply(DashConfig c, String key); }
-
-    private void gaugePicker(String slot, boolean second) {
-        DashConfig c = host.dash();
-        String title = RideModel.pickerTitle(c.style, slot, 0);
-        String cur = second ? c.second : c.main;
-        picker(title, DashConfig.GAUGES, cur, null, -2,
-                (d, key) -> second ? d.second(key) : d.main(key));
-    }
-
-    private void tilePicker(int index) {
-        DashConfig c = host.dash();
-        String title = RideModel.pickerTitle(c.style, null, index);
-        String cur = index >= 0 && index < c.tiles.size() ? c.tiles.get(index) : null;
-        picker(title, DashConfig.TILES, cur, c, index,
-                (d, key) -> index < 0 ? d.add(key) : d.replace(index, key));
-    }
-
-    /** {@code tiles} is null for gauge pickers; {@code index} is -1 to add, -2 for a gauge slot. */
-    private void picker(String title, List<DashConfig.Reading> options, String cur, DashConfig tiles, int index, Choice choice) {
+    private void offline(LinearLayout page, String st) {
         Components ui = host.ui();
         LinearLayout box = ui.column();
-        ui.heading(box, title);
-        TextView fine = ui.text(box, "Live values shown so you can see what each one looks like.", 13, Palette.MUTED);
-        fine.setPadding(0, ui.dp(4), 0, ui.dp(8));
-        Dialog[] ref = new Dialog[1];
-        LinearLayout list = ui.column();
-        list.setBackground(ui.shape(Palette.SURFACE, Components.CARD_RADIUS_DP, Palette.LINE));
-        for (DashConfig.Reading r : options) {
-            boolean ok = tiles == null || RideModel.selectable(tiles, index, r.key);
-            boolean sel = Objects.equals(cur, r.key);
-            String live = UiState.value(r.key, reading(r.key)) + (r.unit.isEmpty() ? "" : " " + r.unit);
-            LinearLayout row = ui.row();
-            row.setPadding(ui.dp(14), ui.dp(6), ui.dp(10), ui.dp(6));
-            row.setMinimumHeight(ui.dp(56));
-            TextView name = ui.text(null, ok ? r.label : r.label + " · already shown", 15, ok ? Palette.TEXT : Palette.MUTED);
-            row.addView(name, weight());
-            TextView val = ui.number(null, live, 14, Palette.MUTED);
-            val.setTypeface(Typeface.DEFAULT);
-            row.addView(val, wrap());
-            TextView check = ui.text(null, sel ? "✓" : "", 16, Palette.ACCENT);
-            check.setTypeface(Typeface.DEFAULT_BOLD);
-            check.setGravity(Gravity.CENTER);
-            row.addView(check, new LinearLayout.LayoutParams(ui.dp(28), ViewGroup.LayoutParams.WRAP_CONTENT));
-            if (ok) {
-                ui.tap(row, r.label + ", " + live + (sel ? ", selected" : ""), () -> {
-                    ref[0].dismiss();
-                    host.dash(choice.apply(host.dash(), r.key));
-                    host.rerender();
-                });
-                row.setSelected(sel);
-            } else {
-                row.setAlpha(0.6f);
-                row.setEnabled(false);
-                row.setContentDescription(r.label + ", already shown, unavailable");
-            }
-            list.addView(row, full());
-        }
-        ScrollView scroll = new ScrollView(ui.activity());
-        scroll.addView(list);
-        int height = Math.min(ui.dp(56) * options.size() + ui.dp(4), ui.dp(400));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
-        slp.bottomMargin = ui.dp(Components.GAP_DP);
-        box.addView(scroll, slp);
-        if (tiles != null && index >= 0) {
-            LinearLayout moves = ui.row();
-            Button earlier = ui.button(null, "Move earlier", Components.Kind.NEUTRAL, () -> {
-                ref[0].dismiss();
-                host.dash(host.dash().move(index, -1));
-                host.rerender();
-            });
-            Button later = ui.button(null, "Move later", Components.Kind.NEUTRAL, () -> {
-                ref[0].dismiss();
-                host.dash(host.dash().move(index, 1));
-                host.rerender();
-            });
-            if (index == 0) earlier.setEnabled(false);
-            if (index >= tiles.tiles.size() - 1) later.setEnabled(false);
-            LinearLayout.LayoutParams e = weight();
-            e.rightMargin = ui.dp(Components.GAP_DP / 2);
-            moves.addView(earlier, e);
-            LinearLayout.LayoutParams l = weight();
-            l.leftMargin = ui.dp(Components.GAP_DP / 2);
-            moves.addView(later, l);
-            box.addView(moves, full());
-            ui.button(box, "Remove tile", Components.Kind.DESTRUCTIVE, () -> {
-                ref[0].dismiss();
-                host.dash(host.dash().remove(index));
-                host.rerender();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(0, ui.dp(40), 0, ui.dp(16));
+        ui.scooter(box, 150);
+        Dashboard.Access a = host.access();
+        boolean saved = hasSaved();
+        TextView title = ui.text(box, RideModel.offlineTitle(a, saved, st), 22, Palette.TEXT);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setGravity(Gravity.CENTER);
+        title.setAccessibilityHeading(true);
+        TextView body = ui.text(box, RideModel.offlineBody(a, saved ? bikeName() : null, st), 15, Palette.MUTED);
+        body.setGravity(Gravity.CENTER);
+        body.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(16));
+        if (RideModel.offerAction(a, st)) {
+            ui.button(box, Dashboard.next(a), Components.Kind.PRIMARY, () -> {
+                if (a != null && a != Dashboard.Access.READY) host.recover(a);
+                else host.connect(null);
             });
         }
-        ui.button(box, "Cancel", Components.Kind.NEUTRAL, () -> ref[0].dismiss());
-        ref[0] = picker = ui.sheet(box);
-        ref[0].show();
+        if (saved) {
+            TextView manage = ui.text(box, "Manage bike", 16, Palette.ACCENT);
+            manage.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            manage.setGravity(Gravity.CENTER);
+            ui.tap(manage, "Manage bike", () -> host.open(UiState.Tab.BIKE));
+        }
+        page.addView(box, full());
     }
 
-    void dismiss() { if (picker != null && picker.isShowing()) picker.dismiss(); picker = null; }
+    // ---- bottom bar ----
 
-    // ---- bottom action ----
-
-    /** Connect when offline; disconnecting lives in Bike → Manage connection. */
-    private void action(LinearLayout page, Session s) {
-        Components ui = host.ui();
-        if (s.linked() || s.reconnecting()) {
-            ui.button(page, "Manage connection", Components.Kind.NEUTRAL, () -> host.openBike(BikeTab.Screen.CONNECTION));
-        } else {
-            String name = bikeName();
-            String label = !hasSaved() ? "Choose device" : name == null ? "Connect" : "Connect to " + name;
-            ui.button(page, label, Components.Kind.PRIMARY, () -> host.connect(null));
-        }
-        String notice = host.notice();
-        if (notice != null) ui.text(page, notice, 14, Palette.GOLD);
-    }
-
-    /** Main's bottom bar: Start trip or Stop recording, plus the phone GPS choice. */
+    /** Main's bottom bar: Start trip or Stop trip with the trip clock, plus the phone GPS choice. */
     private void tripBar(LinearLayout bar, Session s) {
         if (bar == null) return;
         Components ui = host.ui();
-        LinearLayout row = ui.buttonRow(null);
-        Button main;
-        if (s.busy()) {
-            main = ui.button(row, s.arming() ? "Preparing…" : "Stop recording", Components.Kind.RECORD, host::startOrStop);
-        } else {
-            main = ui.button(row, "Start trip", Components.Kind.PRIMARY, host::startOrStop);
-            main.setEnabled(host.canStart());
-        }
-        bar.addView(row, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        boolean busy = s.busy();
+        Button main = ui.button(null, RideModel.tripLabel(busy, s.arming(), s.duration()),
+                busy ? Components.Kind.RECORD : Components.Kind.PRIMARY, host::startOrStop);
+        if (!busy) main.setEnabled(host.canStart());
+        main.setMinHeight(ui.dp(56));
+        main.setMinimumHeight(ui.dp(56));
+        bar.addView(main, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (busy && !s.arming()) updaters.add(() -> {
+            Session now = host.session();
+            String label = RideModel.tripLabel(true, false, now == null ? 0 : now.duration());
+            if (RideModel.changed(main.getText(), label)) main.setText(label);
+        });
         boolean gps = host.gpsChoice();
-        View g = ui.iconButton(bar, Components.ICON_GPS, gps ? "Phone GPS, on" : "Phone GPS, off",
-                gps ? Components.Kind.OUTLINE : Components.Kind.NEUTRAL, () -> {
-                    host.gpsChoice(!host.gpsChoice());
-                    host.rerender();
-                });
-        g.setEnabled(!s.busy());
-        if (s.busy()) g.setContentDescription((gps ? "Phone GPS, on" : "Phone GPS, off") + ", fixed while recording");
+        Button g = ui.button(null, RideModel.gpsLabel(gps), gps ? Components.Kind.OUTLINE : Components.Kind.NEUTRAL, () -> {
+            host.gpsChoice(!host.gpsChoice());
+            host.rerender();
+        });
+        Drawable pin = ui.icon(Components.ICON_GPS, busy ? Palette.ON_DISABLED : gps ? Palette.ACCENT : Palette.TEXT);
+        pin.setBounds(0, 0, ui.dp(20), ui.dp(20));
+        g.setCompoundDrawablesRelative(pin, null, null, null);
+        g.setCompoundDrawablePadding(ui.dp(8));
+        g.setMinHeight(ui.dp(56));
+        g.setMinimumHeight(ui.dp(56));
+        g.setSelected(gps);
+        g.setEnabled(!busy);
+        g.setContentDescription((gps ? "Phone GPS, on" : "Phone GPS, off") + (busy ? ", fixed while recording" : ""));
+        LinearLayout.LayoutParams glp = wrap();
+        glp.leftMargin = ui.dp(Components.GAP_DP + 2);
+        bar.addView(g, glp);
     }
 
-    // ---- style thumbnails ----
+    // ---- Edit dashboard ----
 
-    /** Small Canvas icon for a dashboard style, drawn on a 40 × 28 grid. */
-    private static final class Thumb extends View {
-        private final DashConfig.Style style;
-        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF r = new RectF();
+    private void editScreen(LinearLayout page, LinearLayout bar) {
+        Components ui = host.ui();
+        DashConfig c = host.dash();
+        LinearLayout head = ui.row();
+        head.setMinimumHeight(ui.dp(Components.TOUCH_DP));
+        ui.iconButton(head, Components.ICON_BACK, "Back", Components.Kind.NEUTRAL, () -> editing(false));
+        TextView title = ui.text(null, "Edit dashboard", 24, Palette.TEXT);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams tlp = weight();
+        tlp.leftMargin = ui.dp(12);
+        head.addView(title, tlp);
+        LinearLayout.LayoutParams hlp = full();
+        hlp.bottomMargin = ui.dp(Components.GAP_DP);
+        page.addView(head, hlp);
 
-        Thumb(Components ui, DashConfig.Style style, int color) {
-            super(ui.activity());
-            this.style = style;
-            stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeCap(Paint.Cap.ROUND);
-            stroke.setColor(color);
-            fill.setStyle(Paint.Style.FILL);
-            fill.setColor(color);
+        TextView intro = ui.text(page, "Choose dashboard readings and use the arrows to reorder them. The first "
+                + DashConfig.PINNED + " are pinned with a 60-second graph.", 15, Palette.MUTED);
+        intro.setPadding(0, 0, 0, ui.dp(6));
+        TextView note = ui.text(page, NOTE, 14, Palette.GOLD);
+        note.setPadding(0, 0, 0, ui.dp(8));
+
+        LinearLayout on = ui.group(page, "On dashboard");
+        if (c.tiles.isEmpty()) {
+            TextView none = ui.text(on, "No readings. Add one below.", 15, Palette.MUTED);
+            none.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+        }
+        for (int i = 0; i < c.tiles.size(); i++) editRow(on, c, i);
+
+        LinearLayout red = ui.group(page, "Redline");
+        redlineRow(red, c);
+
+        LinearLayout avail = ui.group(page, c.full() ? "Available · dashboard full" : "Available");
+        for (DashConfig.Reading r : DashConfig.TILES) {
+            if (c.shown(r.key)) continue;
+            addRow(avail, r, !c.full());
         }
 
-        @Override protected void onDraw(Canvas c) {
-            float s = Math.min(getWidth() / 40f, getHeight() / 28f);
-            c.save();
-            c.translate((getWidth() - 40 * s) / 2, (getHeight() - 28 * s) / 2);
-            c.scale(s, s);
-            stroke.setStrokeWidth(3);
-            switch (style) {
-                case HALO:
-                    r.set(8, 12, 32, 36);
-                    c.drawArc(r, 180, 180, false, stroke);
-                    break;
-                case HORIZON:
-                    for (int i = 0; i < 8; i++) {
-                        fill.setAlpha(i < 5 ? 255 : 77);
-                        r.set(2 + i * 4.6f, 8, 5 + i * 4.6f, 18);
-                        c.drawRoundRect(r, 1, 1, fill);
-                    }
-                    fill.setAlpha(255);
-                    r.set(2, 21, 22, 25);
-                    c.drawRoundRect(r, 1, 1, fill);
-                    break;
-                case FOCUS:
-                    fill.setAlpha(230);
-                    r.set(4, 6, 26, 15);
-                    c.drawRoundRect(r, 1, 1, fill);
-                    fill.setAlpha(90);
-                    r.set(4, 20, 36, 22);
-                    c.drawRoundRect(r, 1, 1, fill);
-                    fill.setAlpha(255);
-                    r.set(4, 20, 22, 22);
-                    c.drawRoundRect(r, 1, 1, fill);
-                    break;
-                default:
-                    r.set(4, 15, 18, 29);
-                    c.drawArc(r, 180, 180, false, stroke);
-                    r.set(22, 15, 36, 29);
-                    c.drawArc(r, 180, 180, false, stroke);
-                    break;
-            }
-            c.restore();
+        ui.button(page, "Reset to default", Components.Kind.NEUTRAL, () -> {
+            host.dash(DashConfig.defaults());
+            ui.toast("Dashboard reset to default");
+            host.rerender();
+        });
+        if (bar != null) {
+            Button done = ui.button(null, "Done", Components.Kind.PRIMARY, () -> editing(false));
+            bar.addView(done, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
+    }
+
+    private void editRow(LinearLayout group, DashConfig c, int i) {
+        Components ui = host.ui();
+        String key = c.tiles.get(i);
+        DashConfig.Reading r = DashConfig.tile(key);
+        String label = r == null ? key : r.label;
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(Components.ROW_DP));
+        row.setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4));
+        LinearLayout text = ui.column();
+        text.addView(ui.text(null, label, 16, Palette.TEXT), full());
+        if (i < DashConfig.PINNED) text.addView(ui.text(null, "Pinned", 13, Palette.ACCENT), full());
+        row.addView(text, weight());
+        small(row, "↑", "Move " + label + " up", i > 0, () -> change(host.dash().move(i, -1)));
+        small(row, "↓", "Move " + label + " down", i < c.tiles.size() - 1, () -> change(host.dash().move(i, 1)));
+        small(row, "✕", "Remove " + label, true, () -> change(host.dash().remove(i)));
+        group.addView(row, full());
+    }
+
+    private void redlineRow(LinearLayout group, DashConfig c) {
+        Components ui = host.ui();
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(Components.ROW_DP));
+        row.setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4));
+        LinearLayout text = ui.column();
+        text.addView(ui.text(null, "Caution from", 16, Palette.TEXT), full());
+        TextView value = ui.number(null, RideModel.redlineText(c.redline), 15, Palette.CORAL);
+        text.addView(value, full());
+        text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        text.setFocusable(true);
+        text.setContentDescription("Redline, " + RideModel.redlineText(c.redline));
+        row.addView(text, weight());
+        small(row, "−", "Lower redline", c.redline > DashConfig.REDLINE_MIN,
+                () -> change(host.dash().redline(host.dash().redline - DashConfig.REDLINE_STEP)));
+        small(row, "+", "Raise redline", c.redline < DashConfig.REDLINE_MAX,
+                () -> change(host.dash().redline(host.dash().redline + DashConfig.REDLINE_STEP)));
+        group.addView(row, full());
+    }
+
+    private void addRow(LinearLayout group, DashConfig.Reading r, boolean enabled) {
+        Components ui = host.ui();
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(Components.ROW_DP));
+        row.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6));
+        LinearLayout text = ui.column();
+        text.addView(ui.text(null, r.label, 16, enabled ? Palette.TEXT : Palette.ON_DISABLED), full());
+        String live = RideModel.value(tileReading(r.key), r.unit);
+        String shown = Derived.MISSING.equals(live) || r.unit.isEmpty() ? live : live + " " + r.unit;
+        text.addView(ui.text(null, shown, 13, Palette.MUTED), full());
+        row.addView(text, weight());
+        TextView plus = ui.text(null, "+", 22, enabled ? Palette.ACCENT : Palette.ON_DISABLED);
+        plus.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(plus, wrap());
+        if (enabled) {
+            ui.tap(row, "Add " + RideModel.tileDescription(r.label, live, r.unit), () -> {
+                change(host.dash().add(r.key));
+                ui.toast("Added to dashboard");
+            });
+        } else {
+            row.setContentDescription(r.label + ", dashboard full");
+        }
+        group.addView(row, full());
+    }
+
+    private void change(DashConfig next) {
+        host.dash(next);
+        host.rerender();
+    }
+
+    /** A 48 dp text button for edit rows; disabled ones turn grey and stay announced. */
+    private void small(LinearLayout row, String glyph, String label, boolean enabled, Runnable action) {
+        Components ui = host.ui();
+        TextView b = ui.text(null, glyph, 20, enabled ? Palette.TEXT : Palette.LINE);
+        b.setGravity(Gravity.CENTER);
+        ui.tap(b, label, action);
+        b.setEnabled(enabled);
+        if (!enabled) b.setContentDescription(label + ", unavailable");
+        row.addView(b, new LinearLayout.LayoutParams(ui.dp(Components.TOUCH_DP), ui.dp(Components.TOUCH_DP)));
     }
 }

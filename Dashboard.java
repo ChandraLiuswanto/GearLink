@@ -15,6 +15,14 @@ final class Dashboard {
         return connected ? "Disconnect" : (saved ? "Reconnect" : "Choose device");
     }
 
+    /** Ride's one next step for the access state (the offline card's main button). */
+    static String next(Access a) {
+        if (a == Access.PERMISSION) return "Allow nearby devices";
+        if (a == Access.BLUETOOTH) return "Turn on Bluetooth";
+        if (a == Access.PAIRING) return "Pair in Android";
+        return "Connect";
+    }
+
     static java.util.List<String> deviceActions(boolean active, boolean paired) {
         if (active) return java.util.Arrays.asList("Disconnect");
         return paired ? java.util.Arrays.asList("Reconnect", "Forget") : java.util.Arrays.asList("Pair in Android", "Forget");

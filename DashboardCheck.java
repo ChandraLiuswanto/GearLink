@@ -6,7 +6,8 @@ public class DashboardCheck {
     public static void main(String[] args) {
         long start = System.nanoTime();
         Runnable[] checks = { DashboardCheck::actions, DashboardCheck::callbacks,
-                DashboardCheck::recovery, DashboardCheck::readings, DashboardCheck::devices, DashboardCheck::deviceActions };
+                DashboardCheck::recovery, DashboardCheck::readings, DashboardCheck::devices, DashboardCheck::deviceActions,
+                DashboardCheck::nextAction };
         for (Runnable check : checks) check.run();
         System.out.printf(Locale.ROOT, "%d passed in %.3fs%n", checks.length, (System.nanoTime() - start) / 1e9);
     }
@@ -16,6 +17,15 @@ public class DashboardCheck {
         assert Dashboard.deviceActions(true, false).equals(Arrays.asList("Disconnect"));
         assert Dashboard.deviceActions(false, true).equals(Arrays.asList("Reconnect", "Forget"));
         assert Dashboard.deviceActions(false, false).equals(Arrays.asList("Pair in Android", "Forget"));
+    }
+
+    /** Ride's offline card offers one next step for the access state. */
+    private static void nextAction() {
+        assert Dashboard.next(Dashboard.Access.PERMISSION).equals("Allow nearby devices");
+        assert Dashboard.next(Dashboard.Access.BLUETOOTH).equals("Turn on Bluetooth");
+        assert Dashboard.next(Dashboard.Access.PAIRING).equals("Pair in Android");
+        assert Dashboard.next(Dashboard.Access.READY).equals("Connect");
+        assert Dashboard.next(null).equals("Connect");
     }
 
     private static void actions() {

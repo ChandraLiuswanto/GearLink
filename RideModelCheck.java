@@ -37,9 +37,9 @@ public class RideModelCheck {
         eq("Tile shows", RideModel.pickerTitle(DashConfig.Style.FOCUS, null, 2));
         eq("Add a reading", RideModel.pickerTitle(DashConfig.Style.FOCUS, null, -1));
 
-        DashConfig c = DashConfig.defaults(); // Throttle, Fuel flow, Load, Intake air, Injection, Ignition
+        DashConfig c = DashConfig.defaults(); // v0.7: Throttle, Economy, Battery, Temp channel, Fuel flow, Load, ...
         eq(false, RideModel.selectable(c, 0, "Load"));
-        eq(true, RideModel.selectable(c, 2, "Load"));
+        eq(true, RideModel.selectable(c, c.tiles.indexOf("Load"), "Load"));
         eq(true, RideModel.selectable(c, 0, "TPS"));
         eq(false, RideModel.selectable(c, -1, "Load"));
         eq(true, RideModel.selectable(c, -1, "TPS"));

@@ -111,6 +111,14 @@ final class TripStats {
 
     private boolean startedWarm, warmSeen;
 
+    /** A new bike connection: resting voltage may be measured once per connection, before the engine runs on it. */
+    void connected(boolean engineRanOnLink) {
+        if (!Double.isNaN(restV)) return; // already measured during this trip
+        restDone = false;
+        engineRan = engineRanOnLink;
+        restStartMs = -1;
+    }
+
     private void rest(long ms, int rpm, double battery, boolean gap) {
         if (rpm > 0) engineRan = true;
         if (restDone || engineRan) return;

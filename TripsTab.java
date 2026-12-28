@@ -240,6 +240,14 @@ final class TripsTab {
         host.rerender();
     }
 
+    /** Sub-screen name for instance state; restore(name) ignores unknown names. */
+    String screenName() { return screen.name(); }
+
+    void restore(String name) {
+        if (name == null) return;
+        try { screen = Screen.valueOf(name); } catch (IllegalArgumentException ignored) { }
+    }
+
     boolean back() {
         if (screen == Screen.TRIPS) return false;
         navigate(Screen.TRIPS);

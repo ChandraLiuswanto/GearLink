@@ -156,6 +156,7 @@ final class Session {
 
     String message() { return message; }
     String key() { return key; }
+    private boolean engineRanOnLink; // rpm > 0 seen since the current connection was made
     boolean linked() { return link != null; }
     boolean connecting() { return link != null && !subscribed; }
     boolean subscribed() { return subscribed; }
@@ -405,6 +406,8 @@ final class Session {
 
     /** The link is usable: ends reconnect state and restores the trip's Bluetooth link. */
     private void linked(long now) {
+        engineRanOnLink = false;
+        if (stats != null) stats.connected(false);
         if (dropAt >= 0) {
             packets = 0;
             if (store == null && !arming) arm.connected(); // a reconnect without a trip is a new connection
@@ -797,6 +800,7 @@ final class Session {
         analysis = new TripAnalysis();
         analysis.events = (ms, line) -> offer("events", ms, line);
         stats = new TripStats();
+        stats.connected(engineRanOnLink);
         lastFix = -1;
         gpsBlocked = gpsOff = null;
         gpsAvailable = approximate = false;
@@ -838,6 +842,7 @@ final class Session {
         double throttle = meter.throttle(data);
         int speed = Meter.u(data, 2), rpm = Meter.word(data, 0);
         double battery = Meter.u(data, 6) * 18.75 / 256;
+        if (rpm > 0 && rpm <= 15000) engineRanOnLink = true;
         window.feed(elapsedMs, speed, throttle, true);
         String code = String.format(Locale.US, "%04X", Meter.word(data, 24));
         List<String> events = alerts.feed(elapsedMs, battery, rpm > 15000 ? -1 : rpm, code, Meter.u(data, 23), true);

@@ -383,16 +383,18 @@ final class RideTab {
         card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         card.setFocusable(true);
         TextView cap = ui.caption(card, label);
-        cap.setSingleLine(true);
+        cap.setMaxLines(2); // "Trip economy · est." wraps at large font instead of hiding the est. cue
         cap.setEllipsize(android.text.TextUtils.TruncateAt.END);
         cap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout v = ui.row();
         v.setGravity(Gravity.BOTTOM);
         TextView n = ui.number(null, Derived.MISSING, 28, Palette.TEXT);
         n.setSingleLine(true);
-        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
         n.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        v.addView(n, wrap());
+        // Values shrink to fit rather than clip at the largest font size; the unit keeps its width.
+        n.setAutoSizeTextTypeUniformWithConfiguration(12, 28, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        n.setGravity(Gravity.BOTTOM);
+        v.addView(n, new LinearLayout.LayoutParams(0, ui.dp(44), 1));
         if (!unit.isEmpty()) {
             TextView u = ui.text(null, " " + unit, 14, Palette.MUTED);
             u.setSingleLine(true);

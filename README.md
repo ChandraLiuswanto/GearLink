@@ -40,6 +40,15 @@ Rows are written off the main thread and committed to disk at least once per sec
 
 The live buffer from v0.3 still works without a trip: open Bike → Live data to view readings and Bike Info, or stop and export the latest 10,000 rows.
 
+## What's fixed in v0.7.1
+
+- Ride tile values shrink to fit at the largest font size instead of being cut off, and long captions such as "Trip economy · est." wrap so the est. label stays visible.
+- Trips keeps the Records or Trip settings screen open after rotation or a night-mode change.
+- Resting voltage is measured once per connection and never after the engine has run on that connection.
+- Battery and engine history is read and written off the main thread.
+- A recovered auto trip is replayed with its bike's throttle calibration and adds its battery and engine history line.
+- A saved idle calibration value outside 0.2–4.9 V is ignored; the closed and full values are kept.
+
 ## What's new in v0.7
 
 - Night shift layout: three tabs, Ride, Trips and Bike. Ride leads with speed inside a segmented RPM dial, four pinned readings with 60-second sparklines, alert banners for regulator voltage and FI codes, and one clear next step when no bike is connected.

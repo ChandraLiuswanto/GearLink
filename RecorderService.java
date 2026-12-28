@@ -57,6 +57,7 @@ public class RecorderService extends Service {
     private final Map<String, ThrottleCal> cals = new LinkedHashMap<>();
     private boolean autoTrips = true;
     private final Map<String, List<HealthLog.Entry>> healthCache = new HashMap<>();
+    private final java.util.Set<String> healthLoading = new java.util.HashSet<>();
     private DashConfig dash = DashConfig.defaults();
     private LocationManager locations;
     private LocationListener gpsListener;
@@ -133,7 +134,8 @@ public class RecorderService extends Service {
                 recovered = true;
                 // Cold start only: runs before any trip can open on the same executor.
                 File trips = root;
-                IO.execute(() -> { try { TripStore.recover(trips); } catch (IOException ignored) { } });
+                Map<String, ThrottleCal> calSnapshot = new HashMap<>(cals);
+                IO.execute(() -> { try { TripStore.recover(trips, calSnapshot::get, this::addHealth); } catch (IOException ignored) { } });
             }
         }
         updateAccess();
@@ -202,27 +204,40 @@ public class RecorderService extends Service {
     }
 
     /** Battery and engine health per trip for one bike, newest first. */
+    /** Empty until the file has been read on IO; listeners are told when it arrives. */
     List<HealthLog.Entry> health(String key) {
         if (key == null) return Collections.emptyList();
         List<HealthLog.Entry> list = healthCache.get(key);
         if (list == null) {
-            try { list = HealthLog.parse(String.join("\n", read(healthFile(key)))); } catch (IOException e) { list = new ArrayList<>(); }
-            healthCache.put(key, list);
+            if (healthLoading.add(key)) {
+                AtomicFile file = healthFile(key);
+                IO.execute(() -> {
+                    List<HealthLog.Entry> read = readHealth(file);
+                    ui.post(() -> { healthLoading.remove(key); if (!healthCache.containsKey(key)) healthCache.put(key, read); host.changed(); });
+                });
+            }
+            return Collections.emptyList();
         }
         return Collections.unmodifiableList(list);
+    }
+
+    private static List<HealthLog.Entry> readHealth(AtomicFile file) {
+        try { return HealthLog.parse(String.join("\n", read(file))); } catch (IOException | RuntimeException e) { return new ArrayList<>(); }
     }
 
     private AtomicFile healthFile(String key) {
         return new AtomicFile(new File(getNoBackupFilesDir(), HealthLog.fileName(key)));
     }
 
+    /** Any thread: read, append and write on IO (one thread, so appends never race), then refresh the cache. */
     private void addHealth(String key, HealthLog.Entry entry) {
         if (key == null || entry == null) return;
-        List<HealthLog.Entry> next = HealthLog.add(health(key), entry);
-        healthCache.put(key, next);
-        String text = HealthLog.save(next);
         AtomicFile file = healthFile(key);
-        IO.execute(() -> { try { write(file, text); } catch (IOException ignored) { } });
+        IO.execute(() -> {
+            List<HealthLog.Entry> next = HealthLog.add(readHealth(file), entry);
+            try { write(file, HealthLog.save(next)); } catch (IOException ignored) { }
+            ui.post(() -> { healthCache.put(key, next); host.changed(); });
+        });
     }
 
     void gpsChoice(boolean on) {

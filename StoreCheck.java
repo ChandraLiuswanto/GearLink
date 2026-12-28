@@ -459,7 +459,10 @@ public class StoreCheck {
         // Replay of committed rows matches the live formulas.
         TripStats replayed = TripStore.stats(longAuto.dir());
         ok(Math.abs(replayed.distanceKm() - 0.6) < 1e-9 && Math.abs(replayed.fuelL() - 1.008 / 60) < 1e-9, "replay " + replayed.distanceKm());
-        TripStore.recover(root);
+        java.util.List<String> healthKeys = new java.util.ArrayList<>();
+        ThrottleCal cal = new ThrottleCal(0.64, 4.10, Double.NaN);
+        TripStore.recover(root, k -> cal, (k, e) -> healthKeys.add(k));
+        ok(healthKeys.equals(java.util.Collections.singletonList("AA:BB:CC:DD:EE:01")), "kept interrupted auto trip reports one health line " + healthKeys);
         TripStats.Summary s = TripStats.Summary.parse(TripStore.summaryOf(longAuto.dir()));
         ok(longAuto.dir().isDirectory() && s != null && s.auto && s.startUtc == 9000 && Math.abs(s.km - 0.6) < 1e-9
                 && Math.abs(s.minutes - 1.0) < 1e-9 && "AA:BB:CC:DD:EE:01".equals(s.bike), "interrupted auto trip of 0.6 km kept with summary " + TripStore.summaryOf(longAuto.dir()));

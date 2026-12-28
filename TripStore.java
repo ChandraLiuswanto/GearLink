@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.function.Function;
 import java.util.*;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -116,7 +117,10 @@ public final class TripStore {
     }
 
     /** Replays the committed 0x1 rows through TripStats with the standard throttle formula. */
-    static TripStats stats(File dir) throws IOException {
+    static TripStats stats(File dir) throws IOException { return stats(dir, null); }
+
+    /** Replays the committed 0x1 rows through TripStats, using the bike's calibration when one is given. */
+    static TripStats stats(File dir, ThrottleCal cal) throws IOException {
         TripStats t = new TripStats();
         double[] fuel = {Double.NaN};
         long[] fuelAt = {-1};
@@ -130,7 +134,7 @@ public final class TripStore {
             if (id == 0x23e && d.length >= 2) { fuel[0] = Meter.word(d, 0) * .036; fuelAt[0] = ms; }
             else if (id == 1 && d.length >= 33) {
                 boolean fresh = fuelAt[0] >= 0 && ms >= fuelAt[0] && ms - fuelAt[0] < Meter.FRESH_MS;
-                Meter.sample(t, ms, d, Meter.throttle(d, null), fresh ? fuel[0] : Double.NaN);
+                Meter.sample(t, ms, d, Meter.throttle(d, cal), fresh ? fuel[0] : Double.NaN);
             }
         });
         return t;
@@ -148,17 +152,22 @@ public final class TripStore {
     }
 
     /** A sealed auto trip without a summary: deleted under 0.5 km, otherwise its replayed summary is written. */
-    static void settle(File dir) throws IOException {
+    static void settle(File dir) throws IOException { settle(dir, null, null); }
+
+    /** As settle(dir), replaying with the trip's bike calibration and reporting a kept trip's health line. */
+    static void settle(File dir, Function<String, ThrottleCal> cals, BiConsumer<String, HealthLog.Entry> health) throws IOException {
         if (!isTrip(dir) || !auto(dir) || summaryOf(dir) != null || new File(dir, ACTIVE).exists()) return;
-        TripStats t = stats(dir);
+        String bike = bikeOf(dir);
+        TripStats t = stats(dir, bike != null && cals != null ? cals.apply(bike) : null);
         if (!AutoTrip.keep(true, t.distanceKm())) { delete(dir); return; }
         long utc = 0;
         try { utc = Long.parseLong(text(new File(dir, START)).split("\n")[0].trim()); } catch (RuntimeException ignored) { }
         long[] last = {0};
         scan(dir, -1, committed(dir), (stream, ms, line) -> { if (ms > last[0]) last[0] = ms; });
         TripStats.Summary s = t.summary(utc, true, last[0]);
-        s.bike = bikeOf(dir);
+        s.bike = bike;
         atomic(new File(dir, SUMMARY), s.save());
+        if (bike != null && health != null) health.accept(bike, Session.health(s));
     }
     public long saved() { return saved; }
     public boolean failed() { return failed; }
@@ -273,7 +282,9 @@ public final class TripStore {
     }
 
     /** Cold start only: seal every trip still marked active as interrupted. */
-    public static void recover(File root) throws IOException {
+    public static void recover(File root) throws IOException { recover(root, null, null); }
+
+    public static void recover(File root, Function<String, ThrottleCal> cals, BiConsumer<String, HealthLog.Entry> health) throws IOException {
         File[] dirs = root.listFiles();
         if (dirs == null) return;
         for (File dir : dirs) {
@@ -292,7 +303,7 @@ public final class TripStore {
         }
         // Interrupted auto trips (and any sealed before their summary was written) get the 0.5 km rule.
         for (File dir : dirs) {
-            try { settle(dir); } catch (IOException | RuntimeException ignored) { }
+            try { settle(dir, cals, health); } catch (IOException | RuntimeException ignored) { }
         }
     }
 

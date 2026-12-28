@@ -38,6 +38,7 @@ final class ThrottleCal {
                 double c = Double.parseDouble(f[1]), fu = Double.parseDouble(f[2]);
                 double i = f[3].equals("-") ? Double.NaN : Double.parseDouble(f[3]);
                 if (validate(c, fu) != null) continue;
+                if (!Double.isNaN(i) && validateIdle(i) != null) i = Double.NaN; // keep the span, drop a bad idle
                 m.put(f[0], new ThrottleCal(c, fu, i));
             } catch (NumberFormatException e) { }
         }

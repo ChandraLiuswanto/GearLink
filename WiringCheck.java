@@ -79,7 +79,9 @@ public class WiringCheck {
         check(body(service, "ThrottleCal calibration(String key)").contains("cals.get("), "calibration getter");
         String setAuto = body(service, "void autoTrips(boolean on)");
         check(setAuto.contains("session.autoTrips(on)") && setAuto.contains("autoFile"), "auto trips setter saves and applies");
-        check(body(service, "List<HealthLog.Entry> health(String key)").contains("HealthLog.parse("), "health getter");
+        check(body(service, "List<HealthLog.Entry> health(String key)").contains("IO.execute(") && body(service, "List<HealthLog.Entry> health(String key)").contains("readHealth("), "health getter reads on IO");
+        check(body(service, "private void addHealth(String key, HealthLog.Entry entry)").contains("IO.execute(") && service.contains("HealthLog.parse("), "health append reads and writes on IO");
+        check(read("Main.java").contains("out.putString(\"tripsScreen\"") && read("Main.java").contains("tripsTab.restore("), "Trips sub-screen survives recreation");
         String forget = body(service, "void forget(String key)");
         check(forget.contains("session.forget(key)") && forget.contains("cals.remove(key)") && forget.contains("healthFile(key)")
                 && forget.contains(".delete()"), "forget removes calibration and battery trend");

@@ -32,6 +32,8 @@ public class ThrottleCalCheck {
         ok(p.size() == 2 && ThrottleCal.parseAll(null).isEmpty(), "corrupt");
         p = ThrottleCal.parseAll("inverted\t4.10\t0.64\t-\n" + ThrottleCal.saveAll(m));
         ok(p.keySet().equals(m.keySet()), "skip inverted saved calibration");
+        p = ThrottleCal.parseAll("badIdle\t0.64\t4.10\t5.200\n");
+        ok(p.size() == 1 && near(p.get("badIdle").full, 4.10) && Double.isNaN(p.get("badIdle").idle), "saved idle out of range dropped, span kept");
         ThrottleCal.Steady s = new ThrottleCal.Steady();
         double r = Double.NaN;
         for (long ms = 0; ms < 2000; ms += 100) r = s.feed(ms, 0.64 + (ms % 200 == 0 ? 0.01 : -0.01), true);

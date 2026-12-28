@@ -59,6 +59,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
     private List<TripScreen.Saved> trips;
     private List<TripStats.Summary> summaries;
     private BikeTab.Screen bikeScreen = BikeTab.Screen.MAIN;
+    private String restoreTripsScreen;
     private TripScreen review;
     private RideTab rideTab;
     private TripsTab tripsTab;
@@ -97,7 +98,9 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
                 rideTab = new RideTab(Main.this);
                 tripsTab = new TripsTab(Main.this);
                 bikeTab = new BikeTab(Main.this);
+                tripsTab.restore(restoreTripsScreen);
             }
+            restoreTripsScreen = null;
             if (reviewPath != null && review == null && new File(reviewPath).isDirectory()) review = new TripScreen(Main.this, new File(reviewPath));
             reviewPath = null;
             if (restoreEditing && review == null && tab == UiState.Tab.RIDE) rideTab.editing(true);
@@ -124,6 +127,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
             tab = state.containsKey("tab7") ? UiState.Tab.values()[Math.max(0, Math.min(UiState.Tab.values().length - 1, state.getInt("tab7")))]
                     : UiState.Tab.restore(state.getInt("tab5", 0));
             restoreEditing = state.getBoolean("editing", state.getBoolean("customize"));
+            restoreTripsScreen = state.getString("tripsScreen");
             String screen = state.getString("bikeScreen");
             if (screen != null) try { bikeScreen = BikeTab.Screen.valueOf(screen); } catch (IllegalArgumentException ignored) { }
             notice = state.getString("notice");
@@ -168,6 +172,7 @@ public class Main extends Activity implements RideTab.Host, TripsTab.Host, TripS
         out.putInt("tab7", tab.ordinal());
         out.putBoolean("editing", rideTab != null ? rideTab.editing() : restoreEditing);
         out.putString("bikeScreen", bikeScreen.name());
+        out.putString("tripsScreen", tripsTab != null ? tripsTab.screenName() : restoreTripsScreen);
         out.putString("notice", notice);
         out.putString("exportPath", exportPath);
         out.putBoolean("exportZip", exportZip);

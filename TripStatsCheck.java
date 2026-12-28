@@ -142,6 +142,24 @@ public class TripStatsCheck {
         double r0 = rv.restV();
         run(rv, parked().battery(12.2), 3100, 8000, 100);
         ok(rv.restV() == r0, "recorded once");
+        // Once per connection: a trip started after the engine ran on this link gets no rest V; a reconnect allows one.
+        TripStats perLink = new TripStats();
+        perLink.connected(true);
+        run(perLink, parked().battery(12.6), 0, 4000, 100);
+        ok(nan(perLink.restV()), "no rest V after the engine ran on this connection");
+        perLink.connected(false);
+        run(perLink, parked().battery(12.5), 4000, 8000, 100);
+        ok(near(perLink.restV(), 12.5, 1e-9), "rest V on the next connection " + perLink.restV());
+        TripStats rode = new TripStats();
+        run(rode, s().speed(0).rpm(1500).battery(14.0), 0, 1000, 100);
+        run(rode, parked().battery(12.6), 1000, 5000, 100);
+        ok(nan(rode.restV()), "engine ran in trip");
+        rode.connected(false);
+        run(rode, parked().battery(12.4), 5000, 9000, 100);
+        ok(near(rode.restV(), 12.4, 1e-9), "reconnect after a ride allows rest V");
+        perLink.connected(false);
+        run(perLink, parked().battery(12.0), 8000, 12000, 100);
+        ok(near(perLink.restV(), 12.5, 1e-9), "recorded once per trip");
         TripStats jump = new TripStats();
         run(jump, parked().battery(12.6), 0, 2000, 100);
         run(jump, parked().battery(12.7), 2000, 4500, 100);              // jump resets the steady run

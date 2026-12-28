@@ -34,7 +34,7 @@ check() {
 contains() { grep -Eq -- "$2" <<< "$1"; }
 xml() { aapt2 dump xmltree --file "$1" "$apk"; }
 
-check 'version is 9 / 0.7' contains "$badging" "^package: name='local.gearlink' versionCode='9' versionName='0\.7' "
+check 'version is 10 / 0.7.1' contains "$badging" "^package: name='local.gearlink' versionCode='10' versionName='0\.7\.1' "
 check 'API 31 minimum' contains "$badging" "^sdkVersion:'31'$"
 expected_permissions=""
 for n in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_CONNECT CAMERA FOREGROUND_SERVICE FOREGROUND_SERVICE_CONNECTED_DEVICE FOREGROUND_SERVICE_LOCATION POST_NOTIFICATIONS; do
